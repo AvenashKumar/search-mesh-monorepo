@@ -1,0 +1,23 @@
+# SPIKE-ONLY wrangler config for phase 0 measurements. NOT the shipped config.
+# Do not deploy this. Run locally only: wrangler dev --local
+# The shipped Worker config is apps/api/wrangler.toml and is untouched.
+name = "searchmesh-spike"
+main = "../src/spike/worker.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "searchmesh-spike"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../migrations"
+
+[[queues.producers]]
+binding = "INGEST_QUEUE"
+queue = "searchmesh-spike-ingest"
+
+[[queues.consumers]]
+queue = "searchmesh-spike-ingest"
+max_batch_size = 10
+max_retries = 3
