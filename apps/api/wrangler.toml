@@ -1,0 +1,70 @@
+# SearchMesh API Worker
+# One Hono Worker serving the API and the static web app.
+# Free plan only. No paid products, no AI Search (AutoRAG), no KV as a query cache.
+#
+# Bindings are created by the deploy workflow and filled in here by name.
+# database_id, vectorize index id, R2 bucket, queues, and the Durable Object
+# class are wired at deploy time. Local dev uses wrangler's local D1, R2,
+# Vectorize, and Queues emulators; the placeholder database_id below is only
+# a local key and must be replaced with the real D1 id before a remote deploy.
+
+name = "searchmesh"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+routes = [{ pattern = "search.avenash-kumar.com", custom_domain = true }]
+
+[assets]
+directory = "../web/public"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "searchmesh"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[vectorize]]
+binding = "VECTORS"
+index_name = "searchmesh-vectors"
+
+[[r2_buckets]]
+binding = "ORIGINALS"
+bucket_name = "searchmesh-originals"
+
+[[queues.producers]]
+binding = "INGEST_QUEUE"
+queue = "searchmesh-ingest"
+
+[[queues.producers]]
+binding = "CRAWL_QUEUE"
+queue = "searchmesh-crawl"
+
+[[queues.consumers]]
+queue = "searchmesh-ingest"
+max_batch_size = 10
+max_retries = 3
+
+[[queues.consumers]]
+queue = "searchmesh-crawl"
+max_batch_size = 10
+max_retries = 3
+
+[[durable_objects.bindings]]
+name = "BUDGET_COUNTER"
+class_name = "BudgetCounter"
+
+[[durable_objects.bindings]]
+name = "MCP_SESSION"
+class_name = "McpSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BudgetCounter", "McpSession"]
+
+[ai]
+binding = "AI"
+
+[vars]
+ENVIRONMENT = "production"

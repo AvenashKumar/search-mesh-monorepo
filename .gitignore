@@ -46,3 +46,7 @@ next-env.d.ts
 .eslintcache
 .turbo
 .swc
+
+# wrangler / miniflare local state
+.wrangler
+.dev.vars
