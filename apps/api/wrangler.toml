@@ -2,11 +2,10 @@
 # One Hono Worker serving the API and the static web app.
 # Free plan only. No paid products, no AI Search (AutoRAG), no KV as a query cache.
 #
-# Bindings are created by the deploy workflow and filled in here by name.
-# database_id, vectorize index id, R2 bucket, queues, and the Durable Object
-# class are wired at deploy time. Local dev uses wrangler's local D1, R2,
-# Vectorize, and Queues emulators; the placeholder database_id below is only
-# a local key and must be replaced with the real D1 id before a remote deploy.
+# Bindings are wired here by name: D1 database searchmesh, Vectorize index
+# searchmesh-vectors, R2 bucket searchmesh-originals, queues searchmesh-ingest
+# and searchmesh-crawl, plus the Durable Object classes. Local dev uses
+# wrangler's local D1, R2, Vectorize, and Queues emulators.
 
 name = "searchmesh"
 main = "src/index.ts"
@@ -23,7 +22,7 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "DB"
 database_name = "searchmesh"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "e1b6f71e-c1d0-402e-b06a-7360a1e0527a"
 
 [[vectorize]]
 binding = "VECTORS"
