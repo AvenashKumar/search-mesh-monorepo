@@ -1,0 +1,924 @@
+/* SearchMesh phase 1 web app. Vanilla JS, no framework.
+ * Calls the API contract in docs/api-contract.md. All values shown come
+ * from the API; where the API reports nothing yet, the UI shows a dash.
+ * No secrets, tokens, account IDs, or emails are written anywhere here.
+ */
+(function () {
+  'use strict';
+
+  var API = '/api';
+  var SAMPLE_WORKSPACE = 'sample';
+  var MAX_CHUNK_CHARS = 2000;
+  var MAX_CHUNKS_PER_REQUEST = 200;
+  var MAX_REQUEST_BYTES = 1024 * 1024;
+  var VECTOR_LIMIT = 13020;
+  var NEURON_LIMIT = 10000;
+
+  var state = {
+    workspaceId: SAMPLE_WORKSPACE,
+    authenticated: false,
+    user: null,
+    workspaces: [],
+    collections: [],
+    budgets: [],
+    strategy: 'keyword',
+    results: [],
+    selectedIndex: -1,
+    lastQuery: '',
+    wizard: { step: 1, type: null, files: [], pasteChunks: [] }
+  };
+
+  /* ---------- small helpers ---------- */
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function escRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function fmt(n) {
+    if (n == null || isNaN(n)) return '-';
+    return Number(n).toLocaleString('en-US');
+  }
+  function formatReset(iso) {
+    if (!iso) return 'Reset time not reported by the API.';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return 'Reset time not reported by the API.';
+    return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  }
+  function nextUtcMidnightIso() {
+    var d = new Date();
+    d.setUTCHours(24, 0, 0, 0);
+    return d.toISOString();
+  }
+  function meterStatus(used, limit) {
+    if (used == null || limit == null || limit <= 0) return { label: 'Unknown', cls: 'unknown' };
+    var ratio = used / limit;
+    if (ratio >= 0.9) return { label: 'Near limit', cls: 'near' };
+    if (ratio >= 0.7) return { label: 'Watch', cls: 'watch' };
+    return { label: 'OK', cls: 'ok' };
+  }
+  function showBanner(text, critical) {
+    var b = $('banner');
+    if (!text) { b.hidden = true; b.textContent = ''; return; }
+    b.textContent = text;
+    b.className = 'banner' + (critical ? ' crit' : '');
+    b.hidden = false;
+  }
+  function showDegraded(reason) {
+    if (reason) showBanner(reason, false);
+  }
+
+  /* ---------- browser chunking (phase 1: plain text and markdown) ---------- */
+
+  function splitSentences(text) {
+    // Split on sentence-ending punctuation followed by whitespace.
+    var parts = text.split(/(?<=[.!?])\s+/);
+    return parts.filter(function (p) { return p.trim().length > 0; });
+  }
+  function hardSplit(text, max) {
+    var out = [];
+    for (var i = 0; i < text.length; i += max) out.push(text.slice(i, i + max));
+    return out;
+  }
+  function chunkText(text, maxChars) {
+    maxChars = maxChars || MAX_CHUNK_CHARS;
+    if (!text || !text.trim()) return [];
+    var chunks = [];
+    // Paragraphs first (blank-line separated), so markdown headings and
+    // paragraphs stay intact where they fit.
+    var paragraphs = String(text).split(/\n\s*\n/).map(function (p) { return p.trim(); })
+      .filter(function (p) { return p.length > 0; });
+    var current = '';
+    function flush() {
+      if (current) { chunks.push(current); current = ''; }
+    }
+    function addPiece(piece) {
+      if (!piece) return;
+      if (!current) { current = piece; return; }
+      if ((current + '\n' + piece).length <= maxChars) { current += '\n' + piece; return; }
+      flush();
+      current = piece;
+    }
+    paragraphs.forEach(function (para) {
+      if (para.length <= maxChars) { addPiece(para); return; }
+      // Long paragraph: split into sentences, then hard-split long sentences.
+      splitSentences(para).forEach(function (sentence) {
+        if (sentence.length <= maxChars) { addPiece(sentence); return; }
+        flush();
+        hardSplit(sentence, maxChars).forEach(function (part) { chunks.push(part); });
+      });
+    });
+    flush();
+    return chunks;
+  }
+  function chunkByteLength(s) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
+    return String(s).length;
+  }
+  function splitIntoIngestCalls(documents) {
+    // Split documents into ingest requests of at most 200 chunks and 1 MB
+    // of chunk text, per the API contract.
+    var calls = [];
+    var current = { documents: [], chunks: 0, bytes: 0 };
+    function flushCall() {
+      if (current.documents.length) calls.push(current.documents);
+      current = { documents: [], chunks: 0, bytes: 0 };
+    }
+    documents.forEach(function (doc) {
+      var docChunks = doc.chunks || [];
+      var docBytes = docChunks.reduce(function (n, c) { return n + chunkByteLength(c.text || ''); }, 0);
+      if (docChunks.length > MAX_CHUNKS_PER_REQUEST || docBytes > MAX_REQUEST_BYTES) {
+        // One document alone is too big: split its chunks across calls.
+        var slice = [];
+        var sliceChunks = 0, sliceBytes = 0;
+        docChunks.forEach(function (chunk) {
+          var b = chunkByteLength(chunk.text || '');
+          if (sliceChunks + 1 > MAX_CHUNKS_PER_REQUEST || sliceBytes + b > MAX_REQUEST_BYTES) {
+            if (slice.length) { flushCall(); current.documents.push({ title: doc.title, source: doc.source, chunks: slice }); flushCall(); }
+            slice = []; sliceChunks = 0; sliceBytes = 0;
+          }
+          slice.push(chunk); sliceChunks += 1; sliceBytes += b;
+        });
+        if (slice.length) {
+          if (current.chunks + sliceChunks > MAX_CHUNKS_PER_REQUEST || current.bytes + sliceBytes > MAX_REQUEST_BYTES) flushCall();
+          current.documents.push({ title: doc.title, source: doc.source, chunks: slice });
+          current.chunks += sliceChunks; current.bytes += sliceBytes;
+        }
+        return;
+      }
+      if (current.chunks + docChunks.length > MAX_CHUNKS_PER_REQUEST || current.bytes + docBytes > MAX_REQUEST_BYTES) flushCall();
+      current.documents.push(doc);
+      current.chunks += docChunks.length;
+      current.bytes += docBytes;
+    });
+    flushCall();
+    return calls;
+  }
+
+  /* ---------- API ---------- */
+
+  function apiFetch(path, options) {
+    return fetch(API + path, options).then(function (res) {
+      return res.json().then(function (body) {
+        if (!res.ok) {
+          var err = new Error((body && body.error && body.error.message) || ('Request failed: ' + res.status));
+          err.code = body && body.error && body.error.code;
+          err.status = res.status;
+          throw err;
+        }
+        return body;
+      });
+    });
+  }
+  function apiGet(path) { return apiFetch(path, { headers: { 'Accept': 'application/json' } }); }
+
+  function loadAuth() {
+    return apiGet('/auth/me').then(function (body) {
+      state.authenticated = !!body.authenticated;
+      state.user = body.user || null;
+      state.workspaces = body.workspaces || [];
+      if (state.authenticated) signinNotice = null;
+      if (state.authenticated && state.workspaces.length) {
+        state.workspaceId = state.workspaces[0].id;
+      }
+      renderAuth();
+      return body;
+    }).catch(function () {
+      state.authenticated = false;
+      renderAuth();
+    });
+  }
+  function loadBudgets() {
+    return apiGet('/workspaces/' + encodeURIComponent(state.workspaceId) + '/budgets')
+      .then(function (body) {
+        state.budgets = body.budgets || [];
+        renderBudgetPill();
+        if ($('view-usage').offsetParent !== null || document.querySelector('.nav-link.active[data-nav="usage"]')) renderMeters();
+        return body;
+      }).catch(function () {
+        state.budgets = [];
+        renderBudgetPill();
+      });
+  }
+  function loadCollections() {
+    return apiGet('/workspaces/' + encodeURIComponent(state.workspaceId) + '/collections')
+      .then(function (body) {
+        state.collections = body.collections || [];
+        renderCollections();
+        renderScopeChip();
+        renderWizardCollections();
+        return body;
+      }).catch(function () {
+        state.collections = [];
+        renderCollections();
+        renderScopeChip();
+        renderWizardCollections();
+      });
+  }
+
+  /* ---------- theme ---------- */
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    try { localStorage.setItem('sm-theme', theme); } catch (e) { /* storage unavailable */ }
+    var btn = $('theme-toggle');
+    btn.textContent = theme === 'dark' ? 'Light' : 'Dark';
+    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  }
+  function initTheme() {
+    var saved = null;
+    try { saved = localStorage.getItem('sm-theme'); } catch (e) { /* ignore */ }
+    if (saved === 'light' || saved === 'dark') { applyTheme(saved); return; }
+    var prefersDark = false;
+    try { prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { /* ignore */ }
+    applyTheme(prefersDark ? 'dark' : 'light');
+  }
+
+  /* ---------- routing / views ---------- */
+
+  var VIEWS = ['search', 'compare', 'collections', 'sources', 'jobs', 'benchmarks', 'usage', 'settings', 'signin'];
+  function showView(name) {
+    if (VIEWS.indexOf(name) === -1) name = 'search';
+    VIEWS.forEach(function (v) {
+      var el = $('view-' + v);
+      if (el) el.hidden = (v !== name);
+    });
+    document.querySelectorAll('.nav-link').forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('data-nav') === name);
+    });
+    document.title = 'SearchMesh - ' + name.charAt(0).toUpperCase() + name.slice(1);
+    if (name === 'usage') renderMeters();
+    if (name === 'jobs') renderJobs();
+    if (name === 'collections') renderCollections();
+    if (name === 'settings') renderSettings();
+    if (name === 'signin') renderSignin();
+    if (name === 'search') { var q = $('q'); if (q && !q.value) { /* keep focus where it was */ } }
+  }
+  function routeFromHash() {
+    var hash = (window.location.hash || '#/search').replace(/^#\/?/, '');
+    showView(hash.split('/')[0] || 'search');
+  }
+
+  /* ---------- top bar, auth, budget pill ---------- */
+
+  function renderAuth() {
+    var avatar = $('avatar-btn');
+    if (state.authenticated && state.user) {
+      var name = state.user.name || state.user.email || '?';
+      avatar.textContent = name.charAt(0).toUpperCase();
+      avatar.title = name + ' (' + (state.user.provider || 'signed in') + ')';
+    } else {
+      avatar.textContent = '?';
+      avatar.title = 'Not signed in. Visitors can search the sample corpus.';
+    }
+    renderSettings();
+    renderSignin();
+  }
+  function neuronBudget() {
+    var found = null;
+    state.budgets.forEach(function (b) { if (b.name === 'neurons') found = b; });
+    return found;
+  }
+  function renderBudgetPill() {
+    var pill = $('budget-pill');
+    var n = neuronBudget();
+    if (!n) { pill.textContent = 'Neurons: - / ' + fmt(NEURON_LIMIT); pill.className = 'pill budget-pill'; return; }
+    var used = n.used == null ? 0 : n.used;
+    var limit = n.limit || NEURON_LIMIT;
+    pill.textContent = 'Neurons: ' + fmt(used) + ' / ' + fmt(limit);
+    var status = meterStatus(used, limit);
+    pill.className = 'pill budget-pill' + (status.cls === 'near' ? ' crit' : status.cls === 'watch' ? ' warn' : '');
+    if (used >= limit) {
+      showBanner('AI neurons are exhausted for today. Semantic search, reranking, and AI answers are paused; searches fall back to keyword-only. Resets ' + formatReset(n.reset_at || nextUtcMidnightIso()) + '.', true);
+    }
+  }
+  function renderScopeChip() {
+    var chip = $('scope-chip');
+    if (state.workspaceId === SAMPLE_WORKSPACE) {
+      chip.textContent = 'Searching: Sample corpus (BEIR SciFact slice, 1,000 docs)';
+      return;
+    }
+    if (!state.collections.length) { chip.textContent = 'Searching: this workspace (no collections yet)'; return; }
+    chip.textContent = 'Searching: ' + state.collections.map(function (c) { return c.name; }).join(', ');
+  }
+
+  /* ---------- search ---------- */
+
+  function highlightTerms(snippet, query) {
+    var safe = esc(snippet);
+    var terms = String(query || '').split(/\s+/).filter(function (t) { return t.length > 1; });
+    if (!terms.length) return safe;
+    var pattern = new RegExp('(' + terms.map(escRegExp).join('|') + ')', 'gi');
+    return safe.replace(pattern, '<mark>$1</mark>');
+  }
+  function detectQueryType(query) {
+    var q = String(query || '').trim();
+    if (/\?$/.test(q) || /^(who|what|when|where|why|how|is|are|can|does|do)\b/i.test(q)) return 'Natural-language question';
+    if (q.split(/\s+/).length <= 3) return 'Keyword query';
+    return 'Keyword query';
+  }
+  function renderExplain(data, query) {
+    var explain = (data && data.explain) || {};
+    var type = explain.query_type || detectQueryType(query);
+    $('ex-query-type').textContent = type + (state.strategy === 'adaptive' ? ' (Adaptive behaves as Keyword in phase 1)' : '');
+    var kw = explain.keyword_weight != null ? Math.round(explain.keyword_weight * 100) : 100;
+    var sem = explain.semantic_weight != null ? Math.round(explain.semantic_weight * 100) : 0;
+    $('ex-kw-bar').style.width = kw + '%';
+    $('ex-sem-bar').style.width = sem + '%';
+    $('ex-kw').textContent = kw + '%';
+    $('ex-sem').textContent = sem + '%';
+    var lat = explain.latency || {};
+    var parts = [];
+    if (lat.keyword_ms != null) parts.push('keyword ' + lat.keyword_ms + ' ms');
+    if (lat.embed_ms != null) parts.push('embed ' + lat.embed_ms + ' ms');
+    if (lat.vector_ms != null) parts.push('vector ' + lat.vector_ms + ' ms');
+    if (lat.fuse_ms != null) parts.push('fuse ' + lat.fuse_ms + ' ms');
+    if (lat.acl_ms != null) parts.push('ACL ' + lat.acl_ms + ' ms');
+    if (!parts.length && data && data.latency_ms != null) parts.push('total ' + data.latency_ms + ' ms (keyword only, phase 1)');
+    $('ex-latency').textContent = parts.length ? parts.join(', ') : 'No search yet';
+    $('ex-neurons').textContent = (explain.neurons_used != null ? explain.neurons_used : 0) + ' (phase 1 uses none)';
+    $('ex-access').textContent = state.workspaceId === SAMPLE_WORKSPACE
+      ? 'Sample corpus is public. Signed-in workspaces only return documents you can read.'
+      : 'Workspace-scoped. Documents you cannot read are never counted or listed.';
+  }
+  function renderResults(data, query) {
+    var list = $('results');
+    list.innerHTML = '';
+    state.results = (data && data.results) || [];
+    state.selectedIndex = -1;
+    var total = (data && data.total != null) ? data.total : state.results.length;
+    $('results-meta').textContent = state.results.length
+      ? total + ' result' + (total === 1 ? '' : 's') + ' for "' + query + '"'
+      : 'No results for "' + query + '". The API never reveals whether hidden results exist.';
+    $('results-latency').textContent = (data && data.latency_ms != null) ? data.latency_ms + ' ms' : '';
+    if (!state.results.length) return;
+    state.results.forEach(function (r, i) {
+      var li = document.createElement('li');
+      li.className = 'result-card';
+      li.tabIndex = 0;
+      li.setAttribute('data-index', String(i));
+      var semBadge = r.semantic_rank != null
+        ? '<span class="badge semantic">Semantic #' + esc(r.semantic_rank) + '</span>'
+        : '<span class="badge na">Semantic: not yet available (phase 2)</span>';
+      var rrf = r.rrf_score != null
+        ? '<div class="rrf"><span>RRF score</span><span class="bar"><span class="bar-fill" style="width:' + Math.max(0, Math.min(100, r.rrf_score * 100)) + '%"></span></span><span class="mono">' + esc(r.rrf_score) + '</span></div>'
+        : '<div class="rrf"><span>RRF score</span><span class="mono muted">Not yet available (phase 2)</span></div>';
+      li.innerHTML =
+        '<span class="result-rank">#' + (i + 1) + '</span>' +
+        '<h3>' + esc(r.title || '(untitled)') + '</h3>' +
+        '<div class="result-path">' + esc(r.source || r.document_id || '') + '</div>' +
+        '<p class="result-snippet">' + highlightTerms(r.snippet || '', query) + '</p>' +
+        '<div class="badges"><span class="badge">Keyword #' + esc(r.keyword_rank != null ? r.keyword_rank : i + 1) + '</span>' + semBadge + '</div>' +
+        rrf;
+      li.addEventListener('click', function () { openDrawer(i); });
+      li.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); openDrawer(i); }
+      });
+      list.appendChild(li);
+    });
+  }
+  function doSearch(query) {
+    var q = (query != null ? query : $('q').value).trim();
+    if (!q) { $('q').focus(); return Promise.resolve(null); }
+    state.lastQuery = q;
+    var strategy = state.strategy === 'adaptive' ? 'keyword' : 'keyword';
+    var url = '/workspaces/' + encodeURIComponent(state.workspaceId) +
+      '/search?q=' + encodeURIComponent(q) + '&limit=10&strategy=' + strategy;
+    $('results-meta').textContent = 'Searching...';
+    return apiGet(url).then(function (data) {
+      if (data.degraded) showDegraded(data.reason || 'Search degraded: showing keyword results only.');
+      else if (data.reason) showDegraded(data.reason);
+      renderResults(data, q);
+      renderExplain(data, q);
+      return data;
+    }).catch(function (err) {
+      $('results-meta').textContent = 'Search failed: ' + err.message + ' The API Worker may not be deployed yet; the interface is ready and will show results once it is.';
+      renderExplain(null, q);
+      return null;
+    });
+  }
+  function selectResult(index) {
+    var cards = document.querySelectorAll('#results .result-card');
+    if (!cards.length) return;
+    if (index < 0) index = 0;
+    if (index >= cards.length) index = cards.length - 1;
+    cards.forEach(function (c) { c.classList.remove('selected'); });
+    cards[index].classList.add('selected');
+    cards[index].focus();
+    state.selectedIndex = index;
+  }
+  function openDrawer(index) {
+    var r = state.results[index];
+    if (!r) return;
+    $('drawer-title').textContent = r.title || '(untitled)';
+    $('drawer-path').textContent = r.source || r.document_id || '-';
+    $('drawer-kw').textContent = r.keyword_rank != null ? '#' + r.keyword_rank : '-';
+    $('drawer-sem').textContent = r.semantic_rank != null ? '#' + r.semantic_rank : 'Not yet available (phase 2)';
+    $('drawer-rrf').textContent = r.rrf_score != null ? String(r.rrf_score) : 'Not yet available (phase 2)';
+    $('drawer-bm25').textContent = r.bm25 != null ? String(r.bm25) : '-';
+    $('drawer-chunk').textContent = r.chunk_id || '-';
+    $('drawer-snippet').textContent = r.snippet || '';
+    $('drawer').hidden = false;
+  }
+
+  /* ---------- collections ---------- */
+
+  function renderCollections() {
+    var list = $('collections-list');
+    var empty = $('collections-empty');
+    list.innerHTML = '';
+    if (!state.collections.length) {
+      empty.hidden = false;
+      empty.textContent = state.workspaceId === SAMPLE_WORKSPACE
+        ? 'The sample workspace has one read-only corpus (BEIR SciFact slice, 1,000 docs). Sign in to create your own collections.'
+        : 'No collections yet. Create one, then add a source.';
+      return;
+    }
+    empty.hidden = true;
+    state.collections.forEach(function (c) {
+      var li = document.createElement('li');
+      li.innerHTML = '<strong>' + esc(c.name) + '</strong> <span class="mono muted">' + esc(c.id) + '</span>';
+      list.appendChild(li);
+    });
+  }
+
+  /* ---------- wizard ---------- */
+
+  var STUB_TYPES = {
+    website: 'Website crawl arrives in phase 4: scope (this page only, sitemap, follow links), max pages with a live budget estimate, depth, include and exclude patterns, respect robots.txt, and a re-crawl schedule.',
+    github: 'GitHub repo indexing arrives in phase 4: pick a repository and branch, and files are parsed in the browser the same way uploads are.',
+    rest: 'REST API sources arrive in phase 4: point SearchMesh at an API that returns documents, and it pulls them on a schedule.'
+  };
+  function wizardSetStep(step) {
+    state.wizard.step = step;
+    [1, 2, 3, 4].forEach(function (n) {
+      var panel = $('wizard-step-' + n);
+      if (panel) panel.hidden = (n !== step);
+      var li = document.querySelector('#wizard-steps .step[data-step="' + n + '"]');
+      if (li) {
+        li.classList.toggle('active', n === step);
+        li.classList.toggle('done', n < step);
+      }
+    });
+    $('wizard-back').disabled = (step === 1);
+    var isStub = state.wizard.type && STUB_TYPES[state.wizard.type];
+    $('wizard-next').hidden = (step === 4);
+    $('wizard-index').hidden = (step !== 4) || !!isStub;
+    if (step === 1) $('wizard-next').disabled = !state.wizard.type || !!isStub;
+    if (step === 2) $('wizard-next').disabled = !wizardHasContent();
+    if (step === 3) $('wizard-next').disabled = !$('access-confirm').checked;
+    if (step === 4) renderReview();
+  }
+  function wizardHasContent() {
+    if (state.wizard.type === 'upload') return state.wizard.files.length > 0;
+    if (state.wizard.type === 'paste') return $('paste-text').value.trim().length > 0;
+    if (STUB_TYPES[state.wizard.type]) return true;
+    return false;
+  }
+  function renderWizardCollections() {
+    var sel = $('wizard-collection');
+    sel.innerHTML = '';
+    if (!state.collections.length) {
+      var opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = state.workspaceId === SAMPLE_WORKSPACE ? 'Sample corpus (read-only, sign in to create collections)' : 'Default collection';
+      sel.appendChild(opt);
+      return;
+    }
+    state.collections.forEach(function (c) {
+      var o = document.createElement('option');
+      o.value = c.id; o.textContent = c.name;
+      sel.appendChild(o);
+    });
+  }
+  function wizardDocuments() {
+    var docs = [];
+    if (state.wizard.type === 'upload') {
+      state.wizard.files.forEach(function (f) {
+        docs.push({ title: f.name, source: f.name, chunks: f.chunks.map(function (t, i) { return { text: t, ord: i }; }) });
+      });
+    } else if (state.wizard.type === 'paste') {
+      var chunks = chunkText($('paste-text').value);
+      docs.push({ title: $('paste-title').value.trim() || 'Pasted document', source: 'paste', chunks: chunks.map(function (t, i) { return { text: t, ord: i }; }) });
+    }
+    return docs;
+  }
+  function updateBudgetSide() {
+    var docs = wizardDocuments();
+    var totalChunks = docs.reduce(function (n, d) { return n + d.chunks.length; }, 0);
+    var pct = Math.min(100, Math.round((totalChunks / VECTOR_LIMIT) * 100));
+    $('budget-vec-bar').style.width = pct + '%';
+    $('budget-vec-text').textContent = 'New: ' + fmt(totalChunks) + ' of ' + fmt(VECTOR_LIMIT) + ' vectors. Used: not reported by the API yet.';
+    $('budget-neurons').textContent = '0 in phase 1. Embeddings arrive in phase 2; then each chunk costs neurons to embed.';
+    var writes = totalChunks ? (totalChunks * 2 + 1) + ' rows estimated (' + fmt(totalChunks) + ' chunks x 2 rows, plus 1 job row).' : 'Shown after the first batch: 2 rows per chunk, plus 1 job row.';
+    $('budget-writes').textContent = writes;
+    return { docs: docs, totalChunks: totalChunks };
+  }
+  function renderFileList() {
+    var list = $('file-list');
+    list.innerHTML = '';
+    var totalChunks = 0, totalChars = 0;
+    state.wizard.files.forEach(function (f) {
+      totalChunks += f.chunks.length;
+      totalChars += f.text.length;
+      var li = document.createElement('li');
+      li.innerHTML = '<strong>' + esc(f.name) + '</strong> <span class="mono muted">' + fmt(f.text.length) + ' chars, ' + fmt(f.chunks.length) + ' chunks</span> <span class="muted">Parsed on your device</span>';
+      list.appendChild(li);
+    });
+    $('file-totals').textContent = state.wizard.files.length + ' files, ' + fmt(totalChunks) + ' chunks, ' + fmt(totalChars) + ' characters';
+    updateBudgetSide();
+    if (state.wizard.step === 2) $('wizard-next').disabled = !wizardHasContent();
+  }
+  function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    var accepted = files.filter(function (f) { return /\.txt$/i.test(f.name) || /\.md$/i.test(f.name); });
+    var rejected = files.length - accepted.length;
+    if (rejected) {
+      showBanner('Only .txt and .md files are accepted in phase 1. ' + rejected + ' file(s) were skipped.', false);
+    }
+    if (!accepted.length) return;
+    var pending = accepted.length;
+    accepted.forEach(function (file) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var text = String(reader.result || '');
+        state.wizard.files.push({ name: file.name, text: text, chunks: chunkText(text) });
+        pending -= 1;
+        if (pending === 0) renderFileList();
+      };
+      reader.onerror = function () {
+        pending -= 1;
+        showBanner('Could not read ' + file.name + '. Try again.', true);
+        if (pending === 0) renderFileList();
+      };
+      reader.readAsText(file);
+    });
+  }
+  function renderReview() {
+    var info = updateBudgetSide();
+    var calls = splitIntoIngestCalls(info.docs);
+    $('review-type').textContent = state.wizard.type || '-';
+    var sel = $('wizard-collection');
+    $('review-collection').textContent = sel.options.length && sel.value ? sel.options[sel.selectedIndex].textContent : 'Default collection';
+    $('review-docs').textContent = String(info.docs.length);
+    $('review-chunks').textContent = fmt(info.totalChunks);
+    $('review-requests').textContent = String(calls.length) + ' (at most 200 chunks or 1 MB each)';
+    $('signin-needed').hidden = state.authenticated;
+    $('wizard-index').disabled = !state.authenticated || !info.totalChunks;
+    $('wizard-index').textContent = state.authenticated ? 'Index now' : 'Sign in to index';
+  }
+  function runIndex() {
+    var docs = wizardDocuments();
+    var calls = splitIntoIngestCalls(docs);
+    var collectionId = $('wizard-collection').value || '';
+    var resultBox = $('index-result');
+    resultBox.hidden = false;
+    resultBox.innerHTML = '<p>Indexing ' + calls.length + ' batch(es)...</p>';
+    var jobIds = [];
+    var chain = Promise.resolve();
+    calls.forEach(function (batch) {
+      chain = chain.then(function () {
+        return apiFetch('/workspaces/' + encodeURIComponent(state.workspaceId) + '/ingest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ collection_id: collectionId, documents: batch })
+        }).then(function (body) {
+          if (body.job && body.job.id) jobIds.push(body.job.id);
+        });
+      });
+    });
+    chain.then(function () {
+      resultBox.innerHTML = '<p><strong>Ingest accepted.</strong> ' + jobIds.length + ' job(s) created.</p>' +
+        '<p class="mono small">' + jobIds.map(esc).join('<br>') + '</p>' +
+        '<p><a href="#/jobs">View ingestion jobs</a></p>';
+    }).catch(function (err) {
+      resultBox.innerHTML = '<p><strong>Ingest failed:</strong> ' + esc(err.message) + '</p>' +
+        '<p class="muted">Nothing was partially indexed by this page; check Jobs, or try again.</p>';
+    });
+  }
+
+  /* ---------- jobs ---------- */
+
+  var JOB_STEPS = ['Parsed in browser', 'Chunked', 'Embedded', 'Indexed'];
+  function jobStepStates(job) {
+    // Contract statuses: queued | running | done | failed. Embedded and
+    // Indexed only exist from phase 2; show them as pending until then.
+    if (job.status === 'done') return ['done', 'done', 'pending', 'done'];
+    if (job.status === 'running') return ['done', 'done', 'pending', 'running'];
+    if (job.status === 'failed') return ['done', 'done', 'pending', 'failed'];
+    return ['done', 'done', 'pending', 'pending'];
+  }
+  function renderJobs() {
+    var list = $('jobs-list');
+    var empty = $('jobs-empty');
+    var n = neuronBudget();
+    var pausedBanner = $('jobs-paused-banner');
+    if (n && n.used != null && n.limit && n.used >= n.limit) {
+      pausedBanner.hidden = false;
+      pausedBanner.textContent = 'Indexing paused: the daily AI neuron budget is exhausted. It resumes ' + formatReset(n.reset_at || nextUtcMidnightIso()) + '. Search still works.';
+    } else {
+      pausedBanner.hidden = true;
+    }
+    list.innerHTML = '';
+    return apiGet('/workspaces/' + encodeURIComponent(state.workspaceId) + '/jobs')
+      .then(function (body) {
+        var jobs = body.jobs || [];
+        empty.hidden = jobs.length > 0;
+        if (!jobs.length) { empty.textContent = 'No jobs yet. Index a source to see its timeline here.'; return; }
+        jobs.forEach(function (job) {
+          var li = document.createElement('li');
+          var steps = jobStepStates(job);
+          var stepsHtml = JOB_STEPS.map(function (name, i) {
+            var s = steps[i];
+            var label = s === 'done' ? 'done' : s === 'running' ? 'in progress' : s === 'failed' ? 'failed' : 'pending';
+            if (name === 'Embedded') label += ' (phase 2)';
+            return '<span class="chip">' + esc(name) + ': ' + label + '</span>';
+          }).join(' ');
+          var paused = job.status === 'paused'
+            ? '<p><strong>Paused.</strong> Resumes ' + formatReset(job.resume_at || nextUtcMidnightIso()) + '.</p>' : '';
+          li.innerHTML =
+            '<div class="row"><strong class="mono">' + esc(job.id) + '</strong>' +
+            '<span class="status-chip ' + (job.status === 'done' ? 'ok' : job.status === 'failed' ? 'near' : 'watch') + '">' + esc(job.status) + '</span></div>' +
+            '<p class="mono small">' + fmt(job.done_chunks) + ' / ' + fmt(job.total_chunks) + ' chunks</p>' +
+            '<div class="row wrap">' + stepsHtml + '</div>' + paused +
+            (job.error ? '<p class="muted">Error: ' + esc(job.error) + '</p>' : '') +
+            (job.status === 'failed' ? '<p><button class="btn" type="button" data-retry-job="' + esc(job.id) + '">Retry (re-check status)</button> <span class="muted">If it still fails, re-upload from Add source.</span></p>' : '');
+          list.appendChild(li);
+        });
+        list.querySelectorAll('[data-retry-job]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-retry-job');
+            apiGet('/workspaces/' + encodeURIComponent(state.workspaceId) + '/jobs/' + encodeURIComponent(id))
+              .then(function () { renderJobs(); })
+              .catch(function (err) { showBanner('Retry check failed: ' + err.message, true); });
+          });
+        });
+      }).catch(function () {
+        empty.hidden = false;
+        empty.textContent = 'Jobs could not be loaded. The API Worker may not be deployed yet.';
+      });
+  }
+
+  /* ---------- usage meters ---------- */
+
+  var METER_DEFS = [
+    { key: 'neurons', label: 'AI neurons today', limitText: '10,000 neurons per day', resetNote: 'Resets at 00:00 UTC (7:00 PM ET).' },
+    { key: 'vector_storage', label: 'Vector storage', limitText: '5M stored dimensions: 13,020 vectors at 384-d', resetNote: 'No daily reset. Delete a collection to free space.' },
+    { key: 'vector_queries', label: 'Vector queries this month', limitText: '30M queried dimensions per month', resetNote: 'Resets monthly.' },
+    { key: 'd1_writes', label: 'D1 rows written today', limitText: 'SearchMesh stops at 90,000 of the 100,000 daily rows', resetNote: 'Resets at 00:00 UTC (7:00 PM ET).' },
+    { key: 'd1_reads', label: 'D1 rows read today', limitText: 'SearchMesh stops at 4,500,000 of the 5,000,000 daily rows', resetNote: 'Resets at 00:00 UTC (7:00 PM ET).' },
+    { key: 'queue_ops', label: 'Queue operations today', limitText: '10,000 operations per day', resetNote: 'Resets at 00:00 UTC (7:00 PM ET).' },
+    { key: 'worker_requests', label: 'Worker requests today', limitText: '100,000 requests per day (advisory: the Worker cannot stop Cloudflare from counting)', resetNote: 'Resets at 00:00 UTC (7:00 PM ET).' }
+  ];
+  function renderMeters() {
+    var wrap = $('meters');
+    wrap.innerHTML = '';
+    METER_DEFS.forEach(function (def) {
+      var b = null;
+      state.budgets.forEach(function (x) { if (x.name === def.key) b = x; });
+      var used = b ? b.used : null;
+      var limit = b ? b.limit : null;
+      var resetAt = b ? b.reset_at : null;
+      var status = meterStatus(used, limit);
+      var pct = (used != null && limit) ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+      var barCls = status.cls === 'ok' ? 'bar-fill ok' : status.cls === 'watch' ? 'bar-fill warn' : status.cls === 'near' ? 'bar-fill crit' : 'bar-fill';
+      var div = document.createElement('div');
+      div.className = 'meter';
+      div.setAttribute('data-meter', def.key);
+      div.innerHTML =
+        '<div class="meter-head"><h2>' + esc(def.label) + '</h2>' +
+        '<span class="status-chip ' + status.cls + '">' + status.label + (status.label !== 'Unknown' ? ' at ' + pct + '%' : '') + '</span></div>' +
+        '<p class="mono">' + fmt(used) + ' / ' + fmt(limit) + ' used</p>' +
+        '<span class="bar"><span class="' + barCls + '" style="width:' + pct + '%"></span></span>' +
+        '<p class="muted small">' + esc(def.limitText) + '. ' + (b ? 'Resets ' + formatReset(resetAt) + '.' : 'Reset: ' + def.resetNote + ' (usage not reported by the API yet)') + '</p>';
+      wrap.appendChild(div);
+    });
+  }
+
+  /* ---------- settings / sign-in ---------- */
+
+  // A transient notice (e.g. "OAuth is not configured yet") set by the
+  // sign-in flow. renderSignin must not clobber it on a later re-render.
+  var signinNotice = null;
+
+  function renderSettings() {
+    $('settings-workspace').textContent = 'Workspace: ' + state.workspaceId +
+      (state.workspaceId === SAMPLE_WORKSPACE ? ' (public sample corpus)' : '');
+    $('settings-auth').textContent = state.authenticated && state.user
+      ? 'Signed in as ' + (state.user.name || state.user.email || state.user.id) + ' via ' + (state.user.provider || 'OAuth') + '.'
+      : 'Not signed in.';
+  }
+  function renderSignin() {
+    var status = $('signin-status');
+    if (signinNotice) { status.textContent = signinNotice; }
+    else {
+      status.textContent = state.authenticated && state.user
+        ? 'Signed in as ' + (state.user.name || state.user.email || state.user.id) + ' via ' + (state.user.provider || 'OAuth') + '.'
+        : 'Not signed in. Visitors can search the sample corpus without an account.';
+    }
+    $('signout-btn').hidden = !state.authenticated;
+  }
+  function startOAuth(provider) {
+    var status = $('signin-status');
+    signinNotice = 'Starting ' + provider + ' sign-in...';
+    status.textContent = signinNotice;
+    apiFetch('/auth/' + provider, { redirect: 'manual' }).then(function () {
+      window.location.href = API + '/auth/' + provider;
+    }).catch(function (err) {
+      if (err.status === 501 || err.code === 'auth_not_configured') {
+        signinNotice = 'Sign in with ' + provider + ' is not configured yet: OAuth client credentials have not been supplied. Search still works without an account.';
+      } else {
+        signinNotice = 'Sign-in could not start (' + err.message + '). The API Worker may not be deployed yet.';
+      }
+      status.textContent = signinNotice;
+    });
+  }
+
+  /* ---------- guards ---------- */
+
+  function initGuards() {
+    ['guard-rerank', 'guard-ai', 'guard-semantic'].forEach(function (id) {
+      var el = $(id);
+      try {
+        var saved = localStorage.getItem('sm-guard-' + id);
+        if (saved !== null) el.checked = saved === 'true';
+      } catch (e) { /* ignore */ }
+      el.addEventListener('change', function () {
+        try { localStorage.setItem('sm-guard-' + id, String(el.checked)); } catch (e) { /* ignore */ }
+      });
+    });
+  }
+
+  /* ---------- wiring ---------- */
+
+  function bindEvents() {
+    $('search-form').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      doSearch();
+    });
+    $('sample-try').addEventListener('click', function () {
+      window.location.hash = '#/search';
+      $('q').value = 'cancer treatment';
+      doSearch('cancer treatment');
+    });
+    $('sample-load').addEventListener('click', function () {
+      $('q').value = 'cancer treatment';
+      $('q').focus();
+    });
+    document.querySelectorAll('#strategy-control .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        document.querySelectorAll('#strategy-control .seg-btn').forEach(function (b) {
+          b.classList.remove('active'); b.setAttribute('aria-pressed', 'false');
+        });
+        btn.classList.add('active');
+        btn.setAttribute('aria-pressed', 'true');
+        state.strategy = btn.getAttribute('data-strategy');
+        $('strategy-note').textContent = state.strategy === 'adaptive'
+          ? 'Adaptive behaves as Keyword in phase 1, and says so. Full adaptive routing arrives in phase 2.'
+          : 'Keyword search (BM25 over D1 FTS5) is live in phase 1.';
+      });
+    });
+    $('theme-toggle').addEventListener('click', function () {
+      var cur = document.documentElement.getAttribute('data-theme');
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+    $('avatar-btn').addEventListener('click', function () {
+      window.location.hash = '#/signin';
+      routeFromHash();
+    });
+    $('drawer-close').addEventListener('click', function () { $('drawer').hidden = true; });
+
+    // Keyboard: / focuses search, arrows move, Enter opens, Esc closes drawer.
+    document.addEventListener('keydown', function (ev) {
+      var tag = (ev.target && ev.target.tagName) || '';
+      var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (ev.key === '/' && !typing) { ev.preventDefault(); window.location.hash = '#/search'; routeFromHash(); $('q').focus(); return; }
+      if (ev.key === 'Escape') { $('drawer').hidden = true; return; }
+      if (typing) return;
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        if (!state.results.length) return;
+        ev.preventDefault();
+        var next = state.selectedIndex + (ev.key === 'ArrowDown' ? 1 : -1);
+        selectResult(next);
+      } else if (ev.key === 'Enter' && state.selectedIndex >= 0) {
+        ev.preventDefault();
+        openDrawer(state.selectedIndex);
+      }
+    });
+    window.addEventListener('hashchange', routeFromHash);
+
+    // Wizard type cards
+    document.querySelectorAll('.type-card[data-type]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        document.querySelectorAll('.type-card[data-type]').forEach(function (c) { c.classList.remove('selected'); });
+        card.classList.add('selected');
+        state.wizard.type = card.getAttribute('data-type');
+        var stub = STUB_TYPES[state.wizard.type];
+        $('type-note').textContent = stub || (state.wizard.type === 'upload'
+          ? 'Upload .txt or .md files. They are parsed and chunked in your browser.'
+          : 'Paste text and index it as one document.');
+        $('upload-config').hidden = state.wizard.type !== 'upload';
+        $('paste-config').hidden = state.wizard.type !== 'paste';
+        $('stub-config').hidden = !stub;
+        if (stub) $('stub-config-text').textContent = stub;
+        wizardSetStep(1);
+        $('wizard-next').disabled = !!stub;
+      });
+    });
+    $('wizard-next').addEventListener('click', function () {
+      if (state.wizard.step === 2 && state.wizard.type === 'paste') {
+        state.wizard.pasteChunks = chunkText($('paste-text').value);
+        $('paste-chunks').textContent = fmt(state.wizard.pasteChunks.length) + ' chunks';
+      }
+      if (state.wizard.step < 4) wizardSetStep(state.wizard.step + 1);
+    });
+    $('wizard-back').addEventListener('click', function () {
+      if (state.wizard.step > 1) wizardSetStep(state.wizard.step - 1);
+    });
+    $('wizard-index').addEventListener('click', function () {
+      if (!state.authenticated) { window.location.hash = '#/signin'; routeFromHash(); return; }
+      runIndex();
+    });
+    $('access-confirm').addEventListener('change', function () {
+      if (state.wizard.step === 3) $('wizard-next').disabled = !$('access-confirm').checked;
+    });
+    $('paste-text').addEventListener('input', function () {
+      var n = chunkText($('paste-text').value).length;
+      $('paste-chunks').textContent = fmt(n) + ' chunks';
+      updateBudgetSide();
+      if (state.wizard.step === 2) $('wizard-next').disabled = !wizardHasContent();
+    });
+
+    // Drop zone
+    var dz = $('dropzone');
+    var fi = $('file-input');
+    fi.addEventListener('change', function () { handleFiles(fi.files); fi.value = ''; });
+    dz.addEventListener('click', function (ev) { if (ev.target === dz) fi.click(); });
+    dz.addEventListener('dragover', function (ev) { ev.preventDefault(); dz.classList.add('over'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('over'); });
+    dz.addEventListener('drop', function (ev) {
+      ev.preventDefault(); dz.classList.remove('over');
+      handleFiles(ev.dataTransfer ? ev.dataTransfer.files : []);
+    });
+    dz.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fi.click(); }
+    });
+
+    $('jobs-refresh').addEventListener('click', function () { renderJobs(); });
+    $('new-collection-btn').addEventListener('click', function () {
+      if (!state.authenticated) { window.location.hash = '#/signin'; routeFromHash(); return; }
+      var name = window.prompt ? window.prompt('Collection name:') : null;
+      if (!name) return;
+      apiFetch('/workspaces/' + encodeURIComponent(state.workspaceId) + '/collections', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name })
+      }).then(function () { loadCollections(); })
+        .catch(function (err) { showBanner('Could not create collection: ' + err.message, true); });
+    });
+    $('signin-google').addEventListener('click', function () { startOAuth('google'); });
+    // GitHub SSO is on hold (decided 2026-11-30). When it is built, add a
+    // "Sign in with GitHub" button and wire it here with startOAuth('github'),
+    // with the /api/auth/github and /api/auth/github/callback routes.
+    $('signout-btn').addEventListener('click', function () {
+      apiFetch('/auth/signout', { method: 'POST' }).then(function () { return loadAuth(); })
+        .catch(function () { return loadAuth(); });
+    });
+  }
+
+  function init() {
+    initTheme();
+    initGuards();
+    bindEvents();
+    routeFromHash();
+    renderBudgetPill();
+    renderScopeChip();
+    renderWizardCollections();
+    updateBudgetSide();
+    loadAuth().then(function () { loadBudgets(); loadCollections(); });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  // Exposed for the jsdom harness and for debugging in the console.
+  window.SearchMesh = {
+    state: state,
+    chunkText: chunkText,
+    splitIntoIngestCalls: splitIntoIngestCalls,
+    meterStatus: meterStatus,
+    formatReset: formatReset,
+    highlightTerms: highlightTerms,
+    doSearch: doSearch,
+    wizardSetStep: wizardSetStep,
+    renderMeters: renderMeters,
+    renderJobs: renderJobs,
+    MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,
+    MAX_CHUNKS_PER_REQUEST: MAX_CHUNKS_PER_REQUEST
+  };
+})();
