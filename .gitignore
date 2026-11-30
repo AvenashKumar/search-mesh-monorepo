@@ -34,6 +34,10 @@ yarn-error.log*
 .env*.local
 .env
 
+# wrangler / miniflare local state
+.wrangler
+.dev.vars
+
 # vercel
 .vercel
 
