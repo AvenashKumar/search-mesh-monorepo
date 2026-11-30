@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SearchMesh - Search</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="logo" href="#/search" data-nav="search" aria-label="SearchMesh home">Search<span>Mesh</span></a>
+  <nav class="mainnav" aria-label="Main">
+    <a href="#/search" data-nav="search" class="nav-link">Search</a>
+    <a href="#/compare" data-nav="compare" class="nav-link">Compare</a>
+    <a href="#/collections" data-nav="collections" class="nav-link">Collections</a>
+    <a href="#/sources" data-nav="sources" class="nav-link">Sources</a>
+    <a href="#/benchmarks" data-nav="benchmarks" class="nav-link">Benchmarks</a>
+    <a href="#/usage" data-nav="usage" class="nav-link">Usage</a>
+    <a href="#/settings" data-nav="settings" class="nav-link">Settings</a>
+  </nav>
+  <div class="topbar-right">
+    <span class="pill budget-pill" id="budget-pill" title="AI neurons used today / daily limit">Neurons: loading</span>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch light / dark theme">Dark</button>
+    <button class="avatar" id="avatar-btn" type="button" aria-label="Account">?</button>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<main id="app">
+
+  <!-- ============ SEARCH ============ -->
+  <section class="view" id="view-search" aria-label="Search">
+    <div class="search-layout">
+      <div class="search-main">
+        <form id="search-form" role="search">
+          <label class="query-label" for="q">Search your knowledge</label>
+          <div class="query-row">
+            <input id="q" name="q" type="search" autocomplete="off" placeholder="Ask or type keywords..." aria-label="Search query">
+            <span class="slash-hint" title="Press / to focus search">/</span>
+            <button class="btn primary" id="search-btn" type="submit">Search</button>
+          </div>
+          <p class="hint">Press <kbd>/</kbd> to focus, arrow keys to move through results, Enter to open.</p>
+        </form>
+
+        <div class="controls">
+          <div class="segmented" role="group" aria-label="Search strategy" id="strategy-control">
+            <button type="button" class="seg-btn active" data-strategy="keyword" aria-pressed="true">Keyword</button>
+            <button type="button" class="seg-btn" data-strategy="semantic" disabled title="Arrives in phase 2">Semantic <span class="phase-tag">Phase 2</span></button>
+            <button type="button" class="seg-btn" data-strategy="hybrid" disabled title="Arrives in phase 2">Hybrid <span class="phase-tag">Phase 2</span></button>
+            <button type="button" class="seg-btn" data-strategy="adaptive" aria-pressed="false">Adaptive</button>
+          </div>
+          <p class="strategy-note" id="strategy-note">Keyword search (BM25 over D1 FTS5) is live in phase 1.</p>
+          <label class="check"><input type="checkbox" id="opt-rerank" disabled> Rerank top 20 <span class="muted">Phase 2</span></label>
+          <label class="check"><input type="checkbox" id="opt-ai-answer" disabled> AI answer <span class="muted">Phase 2</span></label>
+          <span class="chip scope-chip" id="scope-chip">Searching: Sample corpus</span>
+        </div>
+
+        <div class="ai-answer" id="ai-answer" hidden>
+          <h2>AI answer</h2>
+          <p class="muted">AI answers arrive in phase 2. This card stays hidden until then.</p>
+        </div>
+
+        <div class="results-head">
+          <span id="results-meta" class="muted">No search yet. Try the sample corpus below.</span>
+          <span id="results-latency" class="mono muted"></span>
+        </div>
+        <ol class="results" id="results" aria-label="Search results"></ol>
+
+        <div class="sample-offer card" id="sample-offer">
+          <h2>First run: try the sample corpus</h2>
+          <p>A 1,000-document slice of BEIR SciFact, searchable without an account. No sign-in needed, and sample searches are never logged.</p>
+          <div class="row">
+            <button class="btn primary" id="sample-try" type="button">Search the sample corpus</button>
+            <button class="btn" id="sample-load" type="button">Load a sample query</button>
+          </div>
+          <p class="muted small">Sample queries are examples only. Results come from the API, never invented.</p>
+        </div>
+      </div>
+
+      <aside class="explain card" id="explain-panel" aria-label="Explain this search">
+        <h2>Explain</h2>
+        <dl>
+          <div><dt>Detected query type</dt><dd id="ex-query-type">Not searched yet</dd></div>
+          <div><dt>Keyword weight</dt><dd><span class="bar"><span class="bar-fill" id="ex-kw-bar" style="width:100%"></span></span> <span class="mono" id="ex-kw">100%</span></dd></div>
+          <div><dt>Semantic weight</dt><dd><span class="bar"><span class="bar-fill" id="ex-sem-bar" style="width:0%"></span></span> <span class="mono" id="ex-sem">0%</span></dd></div>
+          <div><dt>Latency</dt><dd class="mono small" id="ex-latency">No search yet</dd></div>
+          <div><dt>Neurons used by this search</dt><dd class="mono" id="ex-neurons">0</dd></div>
+          <div><dt>Access</dt><dd id="ex-access">Sample corpus is public. Signed-in workspaces only return documents you can read.</dd></div>
+        </dl>
+        <p class="muted small">Phase 1 serves keyword search only. Semantic rank and RRF scores arrive in phase 2.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ COMPARE (phase 2 stub) ============ -->
+  <section class="view" id="view-compare" aria-label="Compare strategies" hidden>
+    <h1>Compare strategies</h1>
+    <p class="muted">One query, four strategies side by side. This view arrives in phase 2, when semantic search, RRF fusion, and reranking land.</p>
+    <div class="compare-grid">
+      <div class="card compare-col"><h2>BM25</h2><p class="muted">D1 FTS5 keyword search. Live in phase 1, see Search.</p><p class="mono">Latency: -</p></div>
+      <div class="card compare-col"><h2>Vector</h2><p class="muted">Vectorize semantic search. Phase 2.</p><p class="mono">Latency: -</p></div>
+      <div class="card compare-col"><h2>Hybrid</h2><p class="muted">RRF fusion of BM25 and Vectorize. Phase 2.</p><p class="mono">Latency: -</p></div>
+      <div class="card compare-col"><h2>Hybrid + rerank</h2><p class="muted">Hybrid RRF plus rerank of the top 20. Phase 2.</p><p class="mono">Latency: -</p></div>
+    </div>
+    <p class="muted small">When it lands, clicking a result highlights it in every column, and a Following strip shows its rank in each column ("outside top 5" when absent).</p>
+  </section>
+
+  <!-- ============ COLLECTIONS ============ -->
+  <section class="view" id="view-collections" aria-label="Collections" hidden>
+    <h1>Collections</h1>
+    <p class="muted">Collections group documents inside a workspace. Every query filters on your workspace, and the API never reveals that hidden results exist.</p>
+    <div class="row">
+      <button class="btn primary" id="new-collection-btn" type="button">New collection</button>
+      <a class="btn" href="#/sources">Add a source</a>
+    </div>
+    <ul class="list" id="collections-list"></ul>
+    <p class="muted" id="collections-empty">No collections loaded yet.</p>
+  </section>
+
+  <!-- ============ ADD SOURCE WIZARD ============ -->
+  <section class="view" id="view-sources" aria-label="Add source" hidden>
+    <h1>Add a source</h1>
+    <div class="wizard-layout">
+      <div class="wizard-main">
+        <ol class="steps" id="wizard-steps">
+          <li class="step active" data-step="1"><span class="step-n">1</span> Type</li>
+          <li class="step" data-step="2"><span class="step-n">2</span> Configure</li>
+          <li class="step" data-step="3"><span class="step-n">3</span> Access</li>
+          <li class="step" data-step="4"><span class="step-n">4</span> Review and index</li>
+        </ol>
+
+        <div class="wizard-panel" id="wizard-step-1">
+          <h2>Choose a source type</h2>
+          <div class="type-grid">
+            <button type="button" class="type-card" data-type="upload"><strong>Upload files</strong><span>Plain text and Markdown, parsed on your device.</span></button>
+            <button type="button" class="type-card" data-type="paste"><strong>Paste text</strong><span>Paste text and index it as one document.</span></button>
+            <button type="button" class="type-card" data-type="website"><strong>Website</strong><span class="phase-tag">Phase 4</span><span>Crawl a site. Arrives in phase 4.</span></button>
+            <button type="button" class="type-card" data-type="github"><strong>GitHub repo</strong><span class="phase-tag">Phase 4</span><span>Index a repository. Arrives in phase 4.</span></button>
+            <button type="button" class="type-card" data-type="rest"><strong>REST API</strong><span class="phase-tag">Phase 4</span><span>Pull documents from an API. Arrives in phase 4.</span></button>
+            <button type="button" class="type-card" disabled><strong>PostgreSQL</strong><span>Coming soon</span></button>
+            <button type="button" class="type-card" disabled><strong>Google Drive</strong><span>Coming soon</span></button>
+            <button type="button" class="type-card" disabled><strong>Slack</strong><span>Coming soon</span></button>
+            <button type="button" class="type-card" disabled><strong>Notion</strong><span>Coming soon</span></button>
+          </div>
+          <p class="muted" id="type-note">Pick a type to continue. Website, GitHub, and REST API are phase 4 stubs: you can select them to see what is planned, but they cannot index yet.</p>
+        </div>
+
+        <div class="wizard-panel" id="wizard-step-2" hidden>
+          <h2>Configure</h2>
+          <label class="field-label" for="wizard-collection">Collection</label>
+          <select id="wizard-collection"></select>
+          <div id="upload-config">
+            <div class="dropzone" id="dropzone" tabindex="0">
+              <p><strong>Drop .txt or .md files here</strong></p>
+              <p class="muted">Parsed on your device. Only chunk text is sent to the API, never raw file bytes for parsing.</p>
+              <label class="btn" for="file-input">Choose files</label>
+              <input type="file" id="file-input" accept=".txt,.md" multiple hidden>
+            </div>
+            <ul class="list" id="file-list"></ul>
+            <p class="mono" id="file-totals">0 files, 0 chunks, 0 characters</p>
+          </div>
+          <div id="paste-config" hidden>
+            <label class="field-label" for="paste-title">Document title</label>
+            <input id="paste-title" type="text" placeholder="Pasted document">
+            <label class="field-label" for="paste-text">Text</label>
+            <textarea id="paste-text" rows="8" placeholder="Paste text here..."></textarea>
+            <p class="mono" id="paste-chunks">0 chunks</p>
+          </div>
+          <div id="stub-config" hidden>
+            <p class="muted" id="stub-config-text"></p>
+          </div>
+        </div>
+
+        <div class="wizard-panel" id="wizard-step-3" hidden>
+          <h2>Access</h2>
+          <p id="access-text">Uploads are parsed and chunked in your browser. Only the resulting chunk text is sent to the API, in batches of at most 200 chunks or 1 MB. Nothing is read from your device beyond the files you choose.</p>
+          <p class="muted">Documents are indexed into your workspace only. Other workspaces can never see them, and a search that matches only documents you cannot read returns an empty list, not a count.</p>
+          <label class="check"><input type="checkbox" id="access-confirm"> I understand only chunk text leaves my device.</label>
+        </div>
+
+        <div class="wizard-panel" id="wizard-step-4" hidden>
+          <h2>Review and index</h2>
+          <dl class="review-list">
+            <div><dt>Source type</dt><dd id="review-type">-</dd></div>
+            <div><dt>Collection</dt><dd id="review-collection">-</dd></div>
+            <div><dt>Documents</dt><dd id="review-docs">-</dd></div>
+            <div><dt>Chunks</dt><dd id="review-chunks">-</dd></div>
+            <div><dt>Ingest requests</dt><dd id="review-requests">-</dd></div>
+          </dl>
+          <div id="index-result" class="card" hidden></div>
+          <p class="muted" id="signin-needed" hidden>Saving needs an account. <a href="#/signin">Sign in with Google</a> to index. Visitors can search the sample corpus without an account.</p>
+        </div>
+
+        <div class="wizard-nav row">
+          <button class="btn" id="wizard-back" type="button" disabled>Back</button>
+          <button class="btn primary" id="wizard-next" type="button" disabled>Next</button>
+          <button class="btn primary" id="wizard-index" type="button" hidden>Index now</button>
+        </div>
+        <p class="muted"><a href="#/jobs">View ingestion jobs</a></p>
+      </div>
+
+      <aside class="card budget-side" aria-label="What this adds to your free budget">
+        <h2>What this adds to your free budget</h2>
+        <dl>
+          <div><dt>Vector storage</dt><dd><span class="bar"><span class="bar-fill" id="budget-vec-bar" style="width:0%"></span></span> <span class="mono small" id="budget-vec-text">New: 0 of 13,020 vectors. Used: not reported by the API yet.</span></dd></div>
+          <div><dt>Embedding cost (neurons)</dt><dd class="mono" id="budget-neurons">0 in phase 1. Embeddings arrive in phase 2.</dd></div>
+          <div><dt>Keyword-index writes</dt><dd class="mono" id="budget-writes">Shown after the first batch: 2 rows per chunk, plus 1 job row.</dd></div>
+        </dl>
+        <p class="muted small">If neurons run out, indexing pauses and resumes at 7:00 PM ET (00:00 UTC). Search keeps working keyword-only.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ INGESTION JOBS ============ -->
+  <section class="view" id="view-jobs" aria-label="Ingestion jobs" hidden>
+    <h1>Ingestion jobs</h1>
+    <p class="muted">Each job moves through four steps. If the daily AI budget runs out, indexing pauses and resumes at the time shown, in your local timezone.</p>
+    <div class="banner-inline" id="jobs-paused-banner" hidden></div>
+    <div class="row">
+      <button class="btn" id="jobs-refresh" type="button">Refresh</button>
+      <a class="btn" href="#/sources">Add a source</a>
+    </div>
+    <ul class="list" id="jobs-list"></ul>
+    <p class="muted" id="jobs-empty">No jobs yet. Index a source to see its timeline here.</p>
+  </section>
+
+  <!-- ============ BENCHMARKS (stub) ============ -->
+  <section class="view" id="view-benchmarks" aria-label="Benchmarks" hidden>
+    <h1>Benchmarks</h1>
+    <p class="muted">Measured numbers only. No runs exist yet, so every result is a dash until a run is measured. Benchmarks arrive in phase 5.</p>
+    <div class="card">
+      <h2>New run</h2>
+      <div class="row wrap">
+        <label class="field-label" for="bench-dataset">Dataset</label>
+        <select id="bench-dataset">
+          <option value="scifact">BEIR SciFact</option>
+          <option value="nq">BEIR NFCorpus</option>
+        </select>
+        <label class="field-label" for="bench-strategy">Strategy</label>
+        <select id="bench-strategy">
+          <option>BM25</option>
+          <option>Vector search</option>
+          <option>Hybrid RRF</option>
+          <option>Hybrid + rerank</option>
+          <option>Adaptive hybrid + rerank</option>
+        </select>
+        <button class="btn primary" id="bench-run" type="button" disabled title="Arrives in phase 5">Run in this browser</button>
+      </div>
+      <p class="muted small">Estimated cost of one run: shown here once the runner exists. The browser issues the queries and computes the metrics; nothing is invented.</p>
+      <p class="mono small">CLI snippet: available with the phase 5 runner.</p>
+    </div>
+    <table class="table" id="bench-table">
+      <thead><tr><th>Strategy</th><th>NDCG@10</th><th>Recall@10</th><th>MRR</th><th>p95 latency</th></tr></thead>
+      <tbody>
+        <tr><td>BM25</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+        <tr><td>Vector search</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+        <tr><td>Hybrid RRF</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+        <tr><td>Hybrid + rerank</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+        <tr><td>Adaptive hybrid + rerank</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+      </tbody>
+    </table>
+    <p class="muted small">Every run is stamped with dataset version, date, model versions, and Cloudflare location. No runs yet.</p>
+  </section>
+
+  <!-- ============ USAGE ============ -->
+  <section class="view" id="view-usage" aria-label="Usage and limits" hidden>
+    <h1>Usage and limits</h1>
+    <p class="muted">Free plan budgets. Meters show only values returned by the API; anything the API does not report yet is shown as a dash, never guessed.</p>
+    <div id="meters"></div>
+    <div class="card">
+      <h2>Budget guards</h2>
+      <label class="check"><input type="checkbox" id="guard-rerank" checked> Turn reranking off at 90% of daily neurons <span class="muted">(applies in phase 2)</span></label>
+      <label class="check"><input type="checkbox" id="guard-ai" checked> Turn AI answers off at 85% of daily neurons <span class="muted">(applies in phase 2)</span></label>
+      <label class="check"><input type="checkbox" id="guard-semantic" checked> Fall back to keyword-only when neurons or monthly vector queries run out</label>
+      <p class="muted small">Guard choices are saved on this device.</p>
+    </div>
+  </section>
+
+  <!-- ============ SIGN IN ============ -->
+  <section class="view" id="view-signin" aria-label="Sign in" hidden>
+    <h1>Sign in</h1>
+    <p class="muted">Visitors can search the sample corpus without an account. Saving anything (upload, add source, API keys) needs sign-in. No passwords.</p>
+    <div class="card signin-card">
+      <button class="btn primary block" id="signin-google" type="button">Sign in with Google</button>
+      <!-- GitHub SSO is on hold (decided 2026-11-30). When it is built, add a
+           "Sign in with GitHub" button here and wire it to startOAuth('github'),
+           with the /api/auth/github and /api/auth/github/callback routes. -->
+      <p class="muted" id="signin-status">Not signed in.</p>
+      <button class="btn" id="signout-btn" type="button" hidden>Sign out</button>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS (stub) ============ -->
+  <section class="view" id="view-settings" aria-label="Settings" hidden>
+    <h1>Settings</h1>
+    <p class="muted">Workspace settings arrive in later phases. What the API already knows is shown below.</p>
+    <div class="card"><h2>Workspace</h2><p class="mono" id="settings-workspace">Workspace: sample (public sample corpus)</p><p class="muted" id="settings-auth">Not signed in.</p></div>
+    <div class="card"><h2>Members and groups</h2><p class="muted">Coming in a later phase. Members, groups, and per-document access rules are part of phase 3.</p></div>
+    <div class="card"><h2>API keys</h2><p class="muted">Coming in a later phase. Keys are created here once the ingest API requires them for non-browser clients.</p></div>
+    <div class="card"><h2>Audit log</h2><p class="muted">Coming in a later phase. Searches by signed-in workspaces are logged by the API; sample searches are never logged.</p></div>
+    <div class="card"><h2>MCP</h2><p class="muted">MCP connect snippets (Claude Desktop config) arrive in phase 6.</p></div>
+  </section>
+
+</main>
+
+<aside class="drawer" id="drawer" hidden aria-label="Result detail">
+  <div class="drawer-head">
+    <h2 id="drawer-title">Result</h2>
+    <button class="btn" id="drawer-close" type="button">Close</button>
+  </div>
+  <dl>
+    <div><dt>Path</dt><dd class="mono" id="drawer-path">-</dd></div>
+    <div><dt>Keyword rank</dt><dd class="mono" id="drawer-kw">-</dd></div>
+    <div><dt>Semantic rank</dt><dd class="mono" id="drawer-sem">-</dd></div>
+    <div><dt>RRF score</dt><dd class="mono" id="drawer-rrf">-</dd></div>
+    <div><dt>BM25</dt><dd class="mono" id="drawer-bm25">-</dd></div>
+    <div><dt>Chunk</dt><dd class="mono" id="drawer-chunk">-</dd></div>
+  </dl>
+  <p id="drawer-snippet"></p>
+</aside>
+
+<footer class="footer">
+  <p class="muted small">SearchMesh, phase 1: keyword search (BM25), browser-chunked upload, usage meters. Semantic search, RRF, reranking, and Compare arrive in phase 2. Benchmarks arrive in phase 5. All figures shown come from the API; where the API reports nothing yet, the UI shows a dash.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
