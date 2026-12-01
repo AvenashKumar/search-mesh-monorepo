@@ -1,4 +1,4 @@
-/* SearchMesh phase 1 web app. Vanilla JS, no framework.
+/* SearchMesh phase 2 web app. Vanilla JS, no framework.
  * Calls the API contract in docs/api-contract.md. All values shown come
  * from the API; where the API reports nothing yet, the UI shows a dash.
  * No secrets, tokens, account IDs, or emails are written anywhere here.
@@ -22,9 +22,11 @@
     collections: [],
     budgets: [],
     strategy: 'keyword',
+    rerank: true,
     results: [],
     selectedIndex: -1,
     lastQuery: '',
+    compare: { query: '', columns: {}, followedChunkId: null },
     wizard: { step: 1, type: null, files: [], pasteChunks: [] }
   };
 
@@ -254,6 +256,10 @@
     if (name === 'collections') renderCollections();
     if (name === 'settings') renderSettings();
     if (name === 'signin') renderSignin();
+    if (name === 'compare') {
+      var cq = $('compare-q');
+      if (cq && !cq.value && state.lastQuery) cq.value = state.lastQuery;
+    }
     if (name === 'search') { var q = $('q'); if (q && !q.value) { /* keep focus where it was */ } }
   }
   function routeFromHash() {
@@ -322,9 +328,11 @@
   function renderExplain(data, query) {
     var explain = (data && data.explain) || {};
     var type = explain.query_type || detectQueryType(query);
-    $('ex-query-type').textContent = type + (state.strategy === 'adaptive' ? ' (Adaptive behaves as Keyword in phase 1)' : '');
-    var kw = explain.keyword_weight != null ? Math.round(explain.keyword_weight * 100) : 100;
-    var sem = explain.semantic_weight != null ? Math.round(explain.semantic_weight * 100) : 0;
+    var mode = (data && data.mode) || state.strategy;
+    var typeLabel = type === 'question' ? 'Natural-language question' : type === 'keywords' ? 'Keyword query' : type;
+    $('ex-query-type').textContent = typeLabel + ' (ran as ' + mode + (data && data.degraded ? ', degraded to keyword-only' : '') + ')';
+    var kw = explain.keyword_weight != null ? Math.round(explain.keyword_weight * 100) : (state.strategy === 'semantic' ? 0 : 100);
+    var sem = explain.semantic_weight != null ? Math.round(explain.semantic_weight * 100) : (state.strategy === 'semantic' ? 100 : 0);
     $('ex-kw-bar').style.width = kw + '%';
     $('ex-sem-bar').style.width = sem + '%';
     $('ex-kw').textContent = kw + '%';
@@ -336,9 +344,10 @@
     if (lat.vector_ms != null) parts.push('vector ' + lat.vector_ms + ' ms');
     if (lat.fuse_ms != null) parts.push('fuse ' + lat.fuse_ms + ' ms');
     if (lat.acl_ms != null) parts.push('ACL ' + lat.acl_ms + ' ms');
-    if (!parts.length && data && data.latency_ms != null) parts.push('total ' + data.latency_ms + ' ms (keyword only, phase 1)');
+    if (!parts.length && data && data.latency_ms != null) parts.push('total ' + data.latency_ms + ' ms');
+    if (explain.reranked) parts.push('reranked top 20');
     $('ex-latency').textContent = parts.length ? parts.join(', ') : 'No search yet';
-    $('ex-neurons').textContent = (explain.neurons_used != null ? explain.neurons_used : 0) + ' (phase 1 uses none)';
+    $('ex-neurons').textContent = String(explain.neurons_used != null ? explain.neurons_used : 0);
     $('ex-access').textContent = state.workspaceId === SAMPLE_WORKSPACE
       ? 'Sample corpus is public. Signed-in workspaces only return documents you can read.'
       : 'Workspace-scoped. Documents you cannot read are never counted or listed.';
@@ -359,19 +368,26 @@
       li.className = 'result-card';
       li.tabIndex = 0;
       li.setAttribute('data-index', String(i));
+      li.setAttribute('data-chunk-id', r.chunk_id || '');
+      var kwBadge = r.keyword_rank != null
+        ? '<span class="badge">Keyword #' + esc(r.keyword_rank) + '</span>'
+        : '<span class="badge na">Keyword: not ranked</span>';
       var semBadge = r.semantic_rank != null
         ? '<span class="badge semantic">Semantic #' + esc(r.semantic_rank) + '</span>'
-        : '<span class="badge na">Semantic: not yet available (phase 2)</span>';
+        : '<span class="badge na">Semantic: not ranked</span>';
       var rrf = r.rrf_score != null
-        ? '<div class="rrf"><span>RRF score</span><span class="bar"><span class="bar-fill" style="width:' + Math.max(0, Math.min(100, r.rrf_score * 100)) + '%"></span></span><span class="mono">' + esc(r.rrf_score) + '</span></div>'
-        : '<div class="rrf"><span>RRF score</span><span class="mono muted">Not yet available (phase 2)</span></div>';
+        ? '<div class="rrf"><span>RRF score</span><span class="bar"><span class="bar-fill" style="width:' + Math.max(0, Math.min(100, r.rrf_score * 6100)) + '%"></span></span><span class="mono">' + esc(r.rrf_score) + '</span></div>'
+        : '<div class="rrf"><span>RRF score</span><span class="mono muted">-</span></div>';
+      var rerank = r.rerank_score != null
+        ? '<div class="rrf"><span>Rerank score</span><span class="mono">' + esc(r.rerank_score) + '</span></div>'
+        : '';
       li.innerHTML =
         '<span class="result-rank">#' + (i + 1) + '</span>' +
         '<h3>' + esc(r.title || '(untitled)') + '</h3>' +
         '<div class="result-path">' + esc(r.source || r.document_id || '') + '</div>' +
         '<p class="result-snippet">' + highlightTerms(r.snippet || '', query) + '</p>' +
-        '<div class="badges"><span class="badge">Keyword #' + esc(r.keyword_rank != null ? r.keyword_rank : i + 1) + '</span>' + semBadge + '</div>' +
-        rrf;
+        '<div class="badges">' + kwBadge + semBadge + '</div>' +
+        rrf + rerank;
       li.addEventListener('click', function () { openDrawer(i); });
       li.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter') { ev.preventDefault(); openDrawer(i); }
@@ -379,17 +395,32 @@
       list.appendChild(li);
     });
   }
+  function searchOnce(query, strategy, rerank, limit) {
+    var url = '/workspaces/' + encodeURIComponent(state.workspaceId) +
+      '/search?q=' + encodeURIComponent(query) +
+      '&limit=' + (limit || 10) +
+      '&strategy=' + encodeURIComponent(strategy) +
+      '&rerank=' + (rerank ? 'true' : 'false');
+    return apiGet(url);
+  }
+  function rerankEnabled() {
+    // The Usage guard turns reranking off at 90% of daily neurons.
+    var guard = $('guard-rerank');
+    if (guard && guard.checked) {
+      var n = neuronBudget();
+      if (n && n.used != null && n.limit && n.used / n.limit >= 0.9) return false;
+    }
+    return !!state.rerank;
+  }
   function doSearch(query) {
     var q = (query != null ? query : $('q').value).trim();
     if (!q) { $('q').focus(); return Promise.resolve(null); }
     state.lastQuery = q;
-    var strategy = state.strategy === 'adaptive' ? 'keyword' : 'keyword';
-    var url = '/workspaces/' + encodeURIComponent(state.workspaceId) +
-      '/search?q=' + encodeURIComponent(q) + '&limit=10&strategy=' + strategy;
     $('results-meta').textContent = 'Searching...';
-    return apiGet(url).then(function (data) {
+    return searchOnce(q, state.strategy, rerankEnabled(), 10).then(function (data) {
       if (data.degraded) showDegraded(data.reason || 'Search degraded: showing keyword results only.');
       else if (data.reason) showDegraded(data.reason);
+      else showBanner(null);
       renderResults(data, q);
       renderExplain(data, q);
       return data;
@@ -397,6 +428,120 @@
       $('results-meta').textContent = 'Search failed: ' + err.message + ' The API Worker may not be deployed yet; the interface is ready and will show results once it is.';
       renderExplain(null, q);
       return null;
+    });
+  }
+
+  /* ---------- compare ---------- */
+
+  var COMPARE_COLS = [
+    { key: 'keyword', label: 'BM25', strategy: 'keyword', rerank: false },
+    { key: 'semantic', label: 'Vector', strategy: 'semantic', rerank: false },
+    { key: 'hybrid', label: 'Hybrid', strategy: 'hybrid', rerank: false },
+    { key: 'hybrid-rerank', label: 'Hybrid + rerank', strategy: 'hybrid', rerank: true }
+  ];
+  function compareColEl(key) {
+    return document.querySelector('[data-compare-col="' + key + '"]');
+  }
+  function renderCompareColumn(col, data, query) {
+    var el = compareColEl(col.key);
+    if (!el) return;
+    var latEl = el.querySelector('[data-latency]');
+    var noteEl = el.querySelector('[data-note]');
+    var listEl = el.querySelector('[data-results]');
+    var results = (data && data.results) || [];
+    state.compare.columns[col.key] = { results: results, latency_ms: data ? data.latency_ms : null, mode: data ? data.mode : null, degraded: !!(data && data.degraded) };
+    if (latEl) latEl.textContent = 'Latency: ' + (data && data.latency_ms != null ? data.latency_ms + ' ms' : '-');
+    if (noteEl) {
+      noteEl.textContent = data
+        ? (data.degraded ? (data.reason || 'Degraded to keyword-only.') : 'Mode: ' + data.mode + (data.total != null ? ', ' + data.total + ' total' : ''))
+        : '';
+    }
+    listEl.innerHTML = '';
+    results.slice(0, 5).forEach(function (r, i) {
+      var li = document.createElement('li');
+      li.className = 'result-card compare-result';
+      li.tabIndex = 0;
+      li.setAttribute('data-chunk-id', r.chunk_id || '');
+      var badges = '';
+      if (r.keyword_rank != null) badges += '<span class="badge">Keyword #' + esc(r.keyword_rank) + '</span>';
+      if (r.semantic_rank != null) badges += '<span class="badge semantic">Semantic #' + esc(r.semantic_rank) + '</span>';
+      if (r.rrf_score != null) badges += '<span class="badge">RRF ' + esc(r.rrf_score) + '</span>';
+      if (r.rerank_score != null) badges += '<span class="badge">Rerank ' + esc(r.rerank_score) + '</span>';
+      li.innerHTML =
+        '<span class="result-rank">#' + (i + 1) + '</span>' +
+        '<h3>' + esc(r.title || '(untitled)') + '</h3>' +
+        '<p class="result-snippet">' + highlightTerms(r.snippet || '', query) + '</p>' +
+        (badges ? '<div class="badges">' + badges + '</div>' : '');
+      li.addEventListener('click', function () { followCompare(r.chunk_id); });
+      li.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); followCompare(r.chunk_id); }
+      });
+      listEl.appendChild(li);
+    });
+    if (!results.length) {
+      var empty = document.createElement('li');
+      empty.className = 'muted';
+      empty.textContent = 'No results in this column.';
+      listEl.appendChild(empty);
+    }
+  }
+  function followCompare(chunkId) {
+    state.compare.followedChunkId = chunkId || null;
+    var strip = $('following-strip');
+    document.querySelectorAll('.compare-result.followed').forEach(function (el) {
+      el.classList.remove('followed');
+    });
+    if (!chunkId) { strip.hidden = true; return; }
+    var title = '-';
+    var ranks = COMPARE_COLS.map(function (col) {
+      var colData = state.compare.columns[col.key];
+      var results = (colData && colData.results) || [];
+      var idx = -1;
+      results.slice(0, 5).forEach(function (r, i) { if (r.chunk_id === chunkId) idx = i; });
+      if (idx === 0) title = results[0].title || '-';
+      return col.label + ' #' + (idx >= 0 ? (idx + 1) : 'outside top 5');
+    });
+    // Title from any column that has it.
+    if (title === '-') {
+      COMPARE_COLS.forEach(function (col) {
+        var results = ((state.compare.columns[col.key] || {}).results) || [];
+        results.forEach(function (r) { if (r.chunk_id === chunkId && r.title) title = r.title; });
+      });
+    }
+    $('following-title').textContent = title;
+    $('following-ranks').textContent = ranks.join(' | ');
+    strip.hidden = false;
+    document.querySelectorAll('.compare-result').forEach(function (el) {
+      el.classList.toggle('followed', el.getAttribute('data-chunk-id') === chunkId);
+    });
+  }
+  function runCompare(query) {
+    var q = (query != null ? query : $('compare-q').value).trim();
+    if (!q) { $('compare-q').focus(); return Promise.resolve(null); }
+    state.compare.query = q;
+    state.compare.columns = {};
+    state.compare.followedChunkId = null;
+    $('following-strip').hidden = true;
+    $('compare-status').textContent = 'Running four strategies for "' + q + '"...';
+    var jobs = COMPARE_COLS.map(function (col) {
+      return searchOnce(q, col.strategy, col.rerank, 5).then(function (data) {
+        renderCompareColumn(col, data, q);
+        return data;
+      }).catch(function (err) {
+        renderCompareColumn(col, null, q);
+        var el = compareColEl(col.key);
+        var noteEl = el && el.querySelector('[data-note]');
+        if (noteEl) noteEl.textContent = 'Failed: ' + err.message;
+        return null;
+      });
+    });
+    return Promise.all(jobs).then(function (results) {
+      var ok = results.filter(function (r) { return !!r; }).length;
+      var degraded = results.filter(function (r) { return r && r.degraded; }).length;
+      $('compare-status').textContent = ok === 4
+        ? 'Compared "' + q + '" across 4 strategies.' + (degraded ? ' ' + degraded + ' column(s) fell back to keyword-only; see the column note.' : '')
+        : 'Compare finished with ' + ok + ' of 4 columns. The API Worker may not be deployed yet.';
+      return results;
     });
   }
   function selectResult(index) {
@@ -415,8 +560,9 @@
     $('drawer-title').textContent = r.title || '(untitled)';
     $('drawer-path').textContent = r.source || r.document_id || '-';
     $('drawer-kw').textContent = r.keyword_rank != null ? '#' + r.keyword_rank : '-';
-    $('drawer-sem').textContent = r.semantic_rank != null ? '#' + r.semantic_rank : 'Not yet available (phase 2)';
-    $('drawer-rrf').textContent = r.rrf_score != null ? String(r.rrf_score) : 'Not yet available (phase 2)';
+    $('drawer-sem').textContent = r.semantic_rank != null ? '#' + r.semantic_rank : '-';
+    $('drawer-rrf').textContent = r.rrf_score != null ? String(r.rrf_score) : '-';
+    $('drawer-rerank').textContent = r.rerank_score != null ? String(r.rerank_score) : '-';
     $('drawer-bm25').textContent = r.bm25 != null ? String(r.bm25) : '-';
     $('drawer-chunk').textContent = r.chunk_id || '-';
     $('drawer-snippet').textContent = r.snippet || '';
@@ -511,7 +657,7 @@
     var pct = Math.min(100, Math.round((totalChunks / VECTOR_LIMIT) * 100));
     $('budget-vec-bar').style.width = pct + '%';
     $('budget-vec-text').textContent = 'New: ' + fmt(totalChunks) + ' of ' + fmt(VECTOR_LIMIT) + ' vectors. Used: not reported by the API yet.';
-    $('budget-neurons').textContent = '0 in phase 1. Embeddings arrive in phase 2; then each chunk costs neurons to embed.';
+    $('budget-neurons').textContent = 'About 1 neuron per chunk to embed (bge-small-en-v1.5). New: ' + fmt(totalChunks) + ' chunk(s), about ' + fmt(totalChunks) + ' neurons.';
     var writes = totalChunks ? (totalChunks * 2 + 1) + ' rows estimated (' + fmt(totalChunks) + ' chunks x 2 rows, plus 1 job row).' : 'Shown after the first batch: 2 rows per chunk, plus 1 job row.';
     $('budget-writes').textContent = writes;
     return { docs: docs, totalChunks: totalChunks };
@@ -603,11 +749,11 @@
 
   var JOB_STEPS = ['Parsed in browser', 'Chunked', 'Embedded', 'Indexed'];
   function jobStepStates(job) {
-    // Contract statuses: queued | running | done | failed. Embedded and
-    // Indexed only exist from phase 2; show them as pending until then.
-    if (job.status === 'done') return ['done', 'done', 'pending', 'done'];
-    if (job.status === 'running') return ['done', 'done', 'pending', 'running'];
-    if (job.status === 'failed') return ['done', 'done', 'pending', 'failed'];
+    // Contract statuses: queued | running | done | failed. Phase 2 embeds
+    // chunks at ingest, so a running job has parsed, chunked, and embedded.
+    if (job.status === 'done') return ['done', 'done', 'done', 'done'];
+    if (job.status === 'running') return ['done', 'done', 'done', 'running'];
+    if (job.status === 'failed') return ['done', 'done', 'done', 'failed'];
     return ['done', 'done', 'pending', 'pending'];
   }
   function renderJobs() {
@@ -633,7 +779,6 @@
           var stepsHtml = JOB_STEPS.map(function (name, i) {
             var s = steps[i];
             var label = s === 'done' ? 'done' : s === 'running' ? 'in progress' : s === 'failed' ? 'failed' : 'pending';
-            if (name === 'Embedded') label += ' (phase 2)';
             return '<span class="chip">' + esc(name) + ': ' + label + '</span>';
           }).join(' ');
           var paused = job.status === 'paused'
@@ -760,11 +905,11 @@
     });
     $('sample-try').addEventListener('click', function () {
       window.location.hash = '#/search';
-      $('q').value = 'cancer treatment';
-      doSearch('cancer treatment');
+      $('q').value = 'how does BM25 rank documents';
+      doSearch('how does BM25 rank documents');
     });
     $('sample-load').addEventListener('click', function () {
-      $('q').value = 'cancer treatment';
+      $('q').value = 'how does BM25 rank documents';
       $('q').focus();
     });
     document.querySelectorAll('#strategy-control .seg-btn').forEach(function (btn) {
@@ -776,11 +921,28 @@
         btn.classList.add('active');
         btn.setAttribute('aria-pressed', 'true');
         state.strategy = btn.getAttribute('data-strategy');
-        $('strategy-note').textContent = state.strategy === 'adaptive'
-          ? 'Adaptive behaves as Keyword in phase 1, and says so. Full adaptive routing arrives in phase 2.'
-          : 'Keyword search (BM25 over D1 FTS5) is live in phase 1.';
+        var notes = {
+          keyword: 'Keyword search (BM25 over D1 FTS5).',
+          semantic: 'Semantic search (Vectorize, bge-small-en-v1.5, 384-d). Falls back to keyword-only when neurons run out.',
+          hybrid: 'Hybrid: RRF fusion (k = 60) of BM25 and Vectorize, 50/50 weights. Reranks the top 20 unless the rerank box is unchecked.',
+          adaptive: 'Adaptive routing: questions go hybrid (20% keyword / 80% semantic), short queries stay keyword-only, longer queries go hybrid 50/50.'
+        };
+        $('strategy-note').textContent = notes[state.strategy] || '';
+        var rerankBox = $('opt-rerank');
+        if (rerankBox) {
+          rerankBox.checked = state.strategy === 'hybrid' || state.strategy === 'adaptive' ? true : state.rerank;
+          state.rerank = rerankBox.checked;
+        }
       });
     });
+    $('opt-rerank').addEventListener('change', function () {
+      state.rerank = $('opt-rerank').checked;
+    });
+    $('compare-form').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      runCompare();
+    });
+    $('following-clear').addEventListener('click', function () { followCompare(null); });
     $('theme-toggle').addEventListener('click', function () {
       var cur = document.documentElement.getAttribute('data-theme');
       applyTheme(cur === 'dark' ? 'light' : 'dark');
@@ -915,6 +1077,9 @@
     formatReset: formatReset,
     highlightTerms: highlightTerms,
     doSearch: doSearch,
+    searchOnce: searchOnce,
+    runCompare: runCompare,
+    followCompare: followCompare,
     wizardSetStep: wizardSetStep,
     renderMeters: renderMeters,
     renderJobs: renderJobs,

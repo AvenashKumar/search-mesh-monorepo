@@ -38,13 +38,47 @@ const searchBody = {
   mode: 'keyword',
   degraded: false,
   results: [
-    { chunk_id: 'c1', document_id: 'd1', collection_id: 'col1', title: 'Adjuvant therapy in breast cancer', snippet: 'Adjuvant cancer treatment improves survival after surgery.', keyword_rank: 1, semantic_rank: null, rrf_score: null, bm25: -1.23 },
-    { chunk_id: 'c2', document_id: 'd2', collection_id: 'col1', title: 'Radiation dosing guidelines', snippet: 'Cancer treatment dosing depends on staging and patient factors.', keyword_rank: 2, semantic_rank: null, rrf_score: null, bm25: -2.01 }
+    { chunk_id: 'c1', document_id: 'd1', collection_id: 'col1', title: 'Adjuvant therapy in breast cancer', snippet: 'Adjuvant cancer treatment improves survival after surgery.', keyword_rank: 1, semantic_rank: null, rrf_score: null, rerank_score: null, bm25: -1.23 },
+    { chunk_id: 'c2', document_id: 'd2', collection_id: 'col1', title: 'Radiation dosing guidelines', snippet: 'Cancer treatment dosing depends on staging and patient factors.', keyword_rank: 2, semantic_rank: null, rrf_score: null, rerank_score: null, bm25: -2.01 }
   ],
   total: 2,
   latency_ms: 12,
+  explain: { query_type: 'keywords', strategy: 'keyword', keyword_weight: 1, semantic_weight: 0, neurons_used: 0, reranked: false, latency: { keyword_ms: 12, embed_ms: 0, vector_ms: 0, fuse_ms: 0, acl_ms: 0 } },
   budget: { name: 'd1_reads', remaining: 4999000, limit: 5000000, reset_at: '2026-12-01T00:00:00Z' }
 };
+// Per-strategy canned responses. Semantic ranks a different pair of chunks
+// (c3, c4) so the Compare follow test can show "outside top 5".
+function searchBodyFor(strategy, rerank) {
+  if (strategy === 'semantic') {
+    return Object.assign({}, searchBody, {
+      mode: 'semantic',
+      results: [
+        { chunk_id: 'c3', document_id: 'd3', collection_id: 'col1', title: 'Immunotherapy response markers', snippet: 'Cancer treatment response tracks with immune markers.', keyword_rank: null, semantic_rank: 1, rrf_score: null, rerank_score: null, bm25: null },
+        { chunk_id: 'c4', document_id: 'd4', collection_id: 'col1', title: 'Supportive care during chemotherapy', snippet: 'Cancer treatment side effects need supportive care.', keyword_rank: null, semantic_rank: 2, rrf_score: null, rerank_score: null, bm25: null }
+      ],
+      latency_ms: 45,
+      explain: { query_type: 'keywords', strategy: 'semantic', keyword_weight: 0, semantic_weight: 1, neurons_used: 1, reranked: false, latency: { keyword_ms: 0, embed_ms: 20, vector_ms: 25, fuse_ms: 0, acl_ms: 0 } }
+    });
+  }
+  if (strategy === 'hybrid') {
+    return Object.assign({}, searchBody, {
+      mode: 'hybrid',
+      results: [
+        { chunk_id: 'c1', document_id: 'd1', collection_id: 'col1', title: 'Adjuvant therapy in breast cancer', snippet: 'Adjuvant cancer treatment improves survival after surgery.', keyword_rank: 1, semantic_rank: 2, rrf_score: 0.01639, rerank_score: rerank ? 0.87 : null, bm25: -1.23 },
+        { chunk_id: 'c2', document_id: 'd2', collection_id: 'col1', title: 'Radiation dosing guidelines', snippet: 'Cancer treatment dosing depends on staging and patient factors.', keyword_rank: 2, semantic_rank: 1, rrf_score: 0.01639, rerank_score: rerank ? 0.62 : null, bm25: -2.01 }
+      ],
+      latency_ms: 60,
+      explain: { query_type: 'keywords', strategy: 'hybrid', keyword_weight: 0.5, semantic_weight: 0.5, neurons_used: rerank ? 4 : 1, reranked: !!rerank, latency: { keyword_ms: 12, embed_ms: 20, vector_ms: 25, fuse_ms: 3, acl_ms: 0 } }
+    });
+  }
+  if (strategy === 'adaptive') {
+    return Object.assign({}, searchBodyFor('hybrid', rerank), {
+      explain: { query_type: 'keywords', strategy: 'adaptive', keyword_weight: 0.5, semantic_weight: 0.5, neurons_used: rerank ? 4 : 1, reranked: !!rerank, latency: { keyword_ms: 12, embed_ms: 20, vector_ms: 25, fuse_ms: 3, acl_ms: 0 } }
+    });
+  }
+  return searchBody;
+}
+let lastSearchUrl = '';
 function jsonResponse(status, body) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
 }
@@ -55,13 +89,17 @@ function mockFetch(url) {
   if (u.includes('/api/workspaces/sample/collections')) return jsonResponse(200, { collections: [] });
   if (u.includes('/api/workspaces/sample/jobs')) return jsonResponse(200, { jobs: [] });
   if (u.includes('/api/workspaces/sample/search')) {
+    lastSearchUrl = u;
+    const parsed = new URL(u, 'http://localhost');
+    const strategy = parsed.searchParams.get('strategy') || 'keyword';
+    const rerank = parsed.searchParams.get('rerank') === 'true';
     if (degradedSearch) {
       return jsonResponse(200, Object.assign({}, searchBody, {
         degraded: true,
         reason: 'Semantic search paused until 7:00 PM ET, showing keyword results only'
       }));
     }
-    return jsonResponse(200, searchBody);
+    return jsonResponse(200, searchBodyFor(strategy, rerank));
   }
   if (u.includes('/api/auth/google')) {
     return jsonResponse(501, { error: { code: 'auth_not_configured', message: 'OAuth is not configured yet.' } });
@@ -92,15 +130,16 @@ async function main() {
   // 1. Search box renders
   go('search');
   check('search box renders', !!$('q') && !!$('search-btn'), 'q or Search button missing');
-  check('strategy control renders with Keyword live only', (() => {
+  check('strategy control renders with all four live', (() => {
     const btns = Array.from(doc.querySelectorAll('#strategy-control .seg-btn'));
     const byStrategy = {};
     btns.forEach((b) => { byStrategy[b.getAttribute('data-strategy')] = b; });
     return btns.length === 4
       && !byStrategy.keyword.disabled
-      && byStrategy.semantic.disabled && byStrategy.hybrid.disabled
+      && !byStrategy.semantic.disabled && !byStrategy.hybrid.disabled
       && !byStrategy.adaptive.disabled;
   })(), 'strategy buttons wrong');
+  check('rerank checkbox is enabled and checked', !$('opt-rerank').disabled && $('opt-rerank').checked);
   check('scope chip mentions the sample corpus', text($('scope-chip')).includes('Sample corpus'));
 
   // 2. Budget pill fed by the budgets endpoint
@@ -113,11 +152,50 @@ async function main() {
   const cards = doc.querySelectorAll('#results .result-card');
   check('search renders 2 result cards', cards.length === 2, 'got ' + cards.length);
   check('result card has Keyword #1 badge', cards.length > 0 && text(cards[0]).includes('Keyword #1'));
-  check('result card says Semantic not yet available', cards.length > 0 && text(cards[0]).includes('Semantic: not yet available'));
-  check('result card says RRF not yet available', cards.length > 0 && text(cards[0]).includes('Not yet available (phase 2)'));
+  check('keyword result says Semantic not ranked', cards.length > 0 && text(cards[0]).includes('Semantic: not ranked'));
+  check('keyword result shows RRF as a dash, not invented data', cards.length > 0 && text(cards[0]).includes('RRF score-'));
   check('snippet highlights query term', cards.length > 0 && !!cards[0].querySelector('mark'));
   check('explain panel shows keyword 100% / semantic 0%', text($('ex-kw')).includes('100%') && text($('ex-sem')).includes('0%'));
   check('explain panel shows latency', text($('ex-latency')).includes('12 ms'), text($('ex-latency')));
+  check('keyword search sends strategy=keyword', lastSearchUrl.includes('strategy=keyword'), lastSearchUrl);
+
+  // 3b. Semantic strategy sends strategy=semantic and shows real semantic badges
+  const semBtn = doc.querySelector('#strategy-control .seg-btn[data-strategy="semantic"]');
+  click(semBtn);
+  check('semantic button becomes active', semBtn.classList.contains('active') && SM.state.strategy === 'semantic');
+  check('strategy note describes semantic search', text($('strategy-note')).includes('Vectorize'));
+  await SM.doSearch('cancer treatment');
+  await sleep(20);
+  const semCards = doc.querySelectorAll('#results .result-card');
+  check('semantic search renders 2 result cards', semCards.length === 2, 'got ' + semCards.length);
+  check('semantic result has Semantic #1 badge', semCards.length > 0 && text(semCards[0]).includes('Semantic #1'));
+  check('semantic result says Keyword not ranked', semCards.length > 0 && text(semCards[0]).includes('Keyword: not ranked'));
+  check('semantic search sends strategy=semantic', lastSearchUrl.includes('strategy=semantic'), lastSearchUrl);
+  check('explain panel shows keyword 0% / semantic 100% for semantic', text($('ex-kw')).includes('0%') && text($('ex-sem')).includes('100%'));
+  check('explain panel shows neurons used by the search', text($('ex-neurons')).trim() === '1', text($('ex-neurons')));
+
+  // 3c. Hybrid strategy shows both ranks, a real RRF score, and a rerank score
+  const hybBtn = doc.querySelector('#strategy-control .seg-btn[data-strategy="hybrid"]');
+  click(hybBtn);
+  check('hybrid button becomes active', hybBtn.classList.contains('active') && SM.state.strategy === 'hybrid');
+  check('rerank stays checked for hybrid', $('opt-rerank').checked);
+  await SM.doSearch('cancer treatment');
+  await sleep(20);
+  const hybCards = doc.querySelectorAll('#results .result-card');
+  check('hybrid result has Keyword #1 and Semantic #2 badges', hybCards.length > 0 && text(hybCards[0]).includes('Keyword #1') && text(hybCards[0]).includes('Semantic #2'));
+  check('hybrid result shows the real RRF score', hybCards.length > 0 && text(hybCards[0]).includes('0.01639'), text(hybCards[0]));
+  check('hybrid result shows the real rerank score', hybCards.length > 0 && text(hybCards[0]).includes('Rerank score') && text(hybCards[0]).includes('0.87'), text(hybCards[0]));
+  check('hybrid search sends strategy=hybrid and rerank=true', lastSearchUrl.includes('strategy=hybrid') && lastSearchUrl.includes('rerank=true'), lastSearchUrl);
+  check('explain panel says the search was reranked', text($('ex-latency')).includes('reranked'), text($('ex-latency')));
+  // Unchecking rerank sends rerank=false and drops the rerank score.
+  $('opt-rerank').checked = false;
+  $('opt-rerank').dispatchEvent(new window.Event('change', { bubbles: true }));
+  await SM.doSearch('cancer treatment');
+  await sleep(20);
+  check('unchecking rerank sends rerank=false', lastSearchUrl.includes('rerank=false'), lastSearchUrl);
+  check('no rerank score when rerank is off', !text(doc.querySelector('#results .result-card')).includes('Rerank score'));
+  $('opt-rerank').checked = true;
+  $('opt-rerank').dispatchEvent(new window.Event('change', { bubbles: true }));
 
   // 4. Keyboard: / focuses search, arrows move, Enter opens drawer
   doc.body.focus();
@@ -183,10 +261,35 @@ async function main() {
   const calls = SM.splitIntoIngestCalls(manyDocs);
   check('ingest splitter caps calls at 200 chunks', calls.length === 2 && calls.every((c) => c.reduce((n, d) => n + d.chunks.length, 0) <= 200), calls.length + ' calls');
 
-  // 10. Compare and Benchmarks are honest stubs
+  // 10. Compare runs all four strategies live and follows a result
   go('compare');
-  check('compare stub names all four columns', ['BM25', 'Vector', 'Hybrid', 'Hybrid + rerank'].every((s) => text($('view-compare')).includes(s)));
-  check('compare stub says phase 2', text($('view-compare')).includes('phase 2'));
+  check('compare view has a query form and four columns', !!$('compare-q') && !!$('compare-run')
+    && ['BM25', 'Vector', 'Hybrid', 'Hybrid + rerank'].every((s) => text($('view-compare')).includes(s)));
+  check('compare query is prefilled from the last search', $('compare-q').value === 'cancer treatment', $('compare-q').value);
+  await SM.runCompare('cancer treatment');
+  await sleep(20);
+  const compareCols = doc.querySelectorAll('[data-compare-col]');
+  check('compare renders four columns', compareCols.length === 4, 'got ' + compareCols.length);
+  const bm25Col = doc.querySelector('[data-compare-col="keyword"]');
+  const vecCol = doc.querySelector('[data-compare-col="semantic"]');
+  const hybCol = doc.querySelector('[data-compare-col="hybrid"]');
+  const rerankCol = doc.querySelector('[data-compare-col="hybrid-rerank"]');
+  check('BM25 column shows keyword results with latency', bm25Col.querySelectorAll('.compare-result').length === 2 && text(bm25Col).includes('Latency: 12 ms'));
+  check('Vector column shows semantic results', vecCol.querySelectorAll('.compare-result').length === 2 && text(vecCol).includes('Semantic #1'));
+  check('Hybrid column shows RRF scores', hybCol.querySelectorAll('.compare-result').length === 2 && text(hybCol).includes('0.01639'));
+  check('Hybrid + rerank column shows rerank scores', rerankCol.querySelectorAll('.compare-result').length === 2 && text(rerankCol).includes('Rerank 0.87'));
+  check('Hybrid column without rerank shows no rerank score', !text(hybCol).includes('Rerank 0.87'));
+  check('compare status says all four strategies ran', text($('compare-status')).includes('4 strategies'));
+  // Follow: click the first BM25 result (chunk c1, absent from Vector top 5).
+  click(bm25Col.querySelector('.compare-result'));
+  check('following strip appears after clicking a result', !$('following-strip').hidden);
+  check('following strip names the result', text($('following-title')).includes('Adjuvant therapy'));
+  check('following strip shows BM25 #1', text($('following-ranks')).includes('BM25 #1'), text($('following-ranks')));
+  check('following strip shows Vector outside top 5', text($('following-ranks')).includes('Vector #outside top 5'), text($('following-ranks')));
+  check('following strip shows Hybrid #1', text($('following-ranks')).includes('Hybrid #1'), text($('following-ranks')));
+  check('followed result is highlighted in every column that has it', doc.querySelectorAll('.compare-result.followed').length === 3, 'got ' + doc.querySelectorAll('.compare-result.followed').length);
+  click($('following-clear'));
+  check('following clear hides the strip', $('following-strip').hidden && doc.querySelectorAll('.compare-result.followed').length === 0);
   go('benchmarks');
   const benchCells = Array.from(doc.querySelectorAll('#bench-table tbody td'));
   check('benchmarks table is dashes only', benchCells.filter((td) => td.textContent.trim() === '-').length === 20, benchCells.map((td) => td.textContent.trim()).join(','));

@@ -58,7 +58,7 @@ The Worker reads these from environment variables and GitHub Secrets:
 - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` - GitHub Secrets for the
   deploy workflow (per repo).
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` - Google OAuth for sign-in.
-- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` - GitHub OAuth for sign-in.
+- `GH_CLIENT_ID`, `GH_CLIENT_SECRET` - GitHub OAuth for sign-in (on hold; GitHub rejects secret names starting with `GITHUB_`).
 - `SESSION_SECRET` - signs the HttpOnly session cookie.
 
 No secrets, tokens, account IDs, emails, or credentials of any kind are

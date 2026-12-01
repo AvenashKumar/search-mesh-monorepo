@@ -1,4 +1,4 @@
-/* SearchMesh phase 1 styles. Light and dark themes, 390px friendly. */
+/* SearchMesh phase 2 styles. Light and dark themes, 390px friendly. */
 :root, html[data-theme="light"] {
   --page: #F6F7F9;
   --surface: #FFFFFF;
@@ -185,6 +185,19 @@ kbd { background: var(--code-bg); border: 1px solid var(--border); border-radius
 /* Compare */
 .compare-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .compare-col h2 { font-size: 15px; }
+.compare-form { margin-bottom: 12px; }
+.following-strip {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 12px;
+}
+.following-strip[hidden] { display: none; }
+.compare-results { gap: 8px; }
+.compare-result { padding: 10px 12px; }
+.compare-result h3 { font-size: 14px; }
+.compare-result.followed { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.compare-latency { margin-bottom: 4px; }
+.compare-note { min-height: 1em; }
 
 /* Wizard */
 .steps { list-style: none; display: flex; gap: 6px; padding: 0; margin: 0 0 16px; flex-wrap: wrap; }
