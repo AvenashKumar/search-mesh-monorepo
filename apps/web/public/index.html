@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SearchMesh - Search</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -11,7 +14,7 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="logo" href="#/search" data-nav="search" aria-label="SearchMesh home">Search<span>Mesh</span></a>
+  <a class="logo" href="#/search" data-nav="search" aria-label="SearchMesh home"><img class="logo-mark" src="/logo.svg" alt="" width="28" height="28">Search<span>Mesh</span></a>
   <nav class="mainnav" aria-label="Main">
     <a href="#/search" data-nav="search" class="nav-link">Search</a>
     <a href="#/compare" data-nav="compare" class="nav-link">Compare</a>
@@ -49,19 +52,19 @@
         <div class="controls">
           <div class="segmented" role="group" aria-label="Search strategy" id="strategy-control">
             <button type="button" class="seg-btn active" data-strategy="keyword" aria-pressed="true">Keyword</button>
-            <button type="button" class="seg-btn" data-strategy="semantic" disabled title="Arrives in phase 2">Semantic <span class="phase-tag">Phase 2</span></button>
-            <button type="button" class="seg-btn" data-strategy="hybrid" disabled title="Arrives in phase 2">Hybrid <span class="phase-tag">Phase 2</span></button>
+            <button type="button" class="seg-btn" data-strategy="semantic" aria-pressed="false">Semantic</button>
+            <button type="button" class="seg-btn" data-strategy="hybrid" aria-pressed="false">Hybrid</button>
             <button type="button" class="seg-btn" data-strategy="adaptive" aria-pressed="false">Adaptive</button>
           </div>
-          <p class="strategy-note" id="strategy-note">Keyword search (BM25 over D1 FTS5) is live in phase 1.</p>
-          <label class="check"><input type="checkbox" id="opt-rerank" disabled> Rerank top 20 <span class="muted">Phase 2</span></label>
-          <label class="check"><input type="checkbox" id="opt-ai-answer" disabled> AI answer <span class="muted">Phase 2</span></label>
+          <p class="strategy-note" id="strategy-note">Keyword search (BM25 over D1 FTS5).</p>
+          <label class="check"><input type="checkbox" id="opt-rerank" checked> Rerank top 20 <span class="muted" id="rerank-note">On by default for Hybrid and Adaptive</span></label>
+          <label class="check"><input type="checkbox" id="opt-ai-answer" disabled> AI answer <span class="muted">Later phase</span></label>
           <span class="chip scope-chip" id="scope-chip">Searching: Sample corpus</span>
         </div>
 
         <div class="ai-answer" id="ai-answer" hidden>
           <h2>AI answer</h2>
-          <p class="muted">AI answers arrive in phase 2. This card stays hidden until then.</p>
+          <p class="muted">AI answers arrive in a later phase. This card stays hidden until then.</p>
         </div>
 
         <div class="results-head">
@@ -91,22 +94,36 @@
           <div><dt>Neurons used by this search</dt><dd class="mono" id="ex-neurons">0</dd></div>
           <div><dt>Access</dt><dd id="ex-access">Sample corpus is public. Signed-in workspaces only return documents you can read.</dd></div>
         </dl>
-        <p class="muted small">Phase 1 serves keyword search only. Semantic rank and RRF scores arrive in phase 2.</p>
+        <p class="muted small">Keyword results carry a BM25 score and no semantic rank. Semantic results carry a semantic rank and no BM25. Hybrid results carry both ranks plus an RRF score, and a rerank score when reranked.</p>
       </aside>
     </div>
   </section>
 
-  <!-- ============ COMPARE (phase 2 stub) ============ -->
+  <!-- ============ COMPARE ============ -->
   <section class="view" id="view-compare" aria-label="Compare strategies" hidden>
     <h1>Compare strategies</h1>
-    <p class="muted">One query, four strategies side by side. This view arrives in phase 2, when semantic search, RRF fusion, and reranking land.</p>
-    <div class="compare-grid">
-      <div class="card compare-col"><h2>BM25</h2><p class="muted">D1 FTS5 keyword search. Live in phase 1, see Search.</p><p class="mono">Latency: -</p></div>
-      <div class="card compare-col"><h2>Vector</h2><p class="muted">Vectorize semantic search. Phase 2.</p><p class="mono">Latency: -</p></div>
-      <div class="card compare-col"><h2>Hybrid</h2><p class="muted">RRF fusion of BM25 and Vectorize. Phase 2.</p><p class="mono">Latency: -</p></div>
-      <div class="card compare-col"><h2>Hybrid + rerank</h2><p class="muted">Hybrid RRF plus rerank of the top 20. Phase 2.</p><p class="mono">Latency: -</p></div>
+    <p class="muted">One query, four strategies side by side. Each column runs the same query live against the API; nothing here is sample data.</p>
+    <form id="compare-form" class="compare-form">
+      <label class="query-label" for="compare-q">Query to compare</label>
+      <div class="query-row">
+        <input id="compare-q" name="q" type="search" autocomplete="off" placeholder="Ask or type keywords..." aria-label="Compare query">
+        <button class="btn primary" id="compare-run" type="submit">Run compare</button>
+      </div>
+      <p class="hint">Runs BM25, Vector, Hybrid, and Hybrid + rerank for the same query. Use the search box query, or type a new one.</p>
+    </form>
+    <p class="muted" id="compare-status">No comparison run yet.</p>
+    <div class="following-strip" id="following-strip" hidden>
+      <strong>Following:</strong> <span id="following-title">-</span>
+      <span id="following-ranks" class="mono small"></span>
+      <button class="btn" id="following-clear" type="button">Clear</button>
     </div>
-    <p class="muted small">When it lands, clicking a result highlights it in every column, and a Following strip shows its rank in each column ("outside top 5" when absent).</p>
+    <div class="compare-grid" id="compare-grid">
+      <div class="card compare-col" data-compare-col="keyword"><h2>BM25</h2><p class="muted">D1 FTS5 keyword search.</p><p class="mono compare-latency" data-latency>Latency: -</p><p class="muted small compare-note" data-note></p><ol class="results compare-results" data-results></ol></div>
+      <div class="card compare-col" data-compare-col="semantic"><h2>Vector</h2><p class="muted">Vectorize semantic search.</p><p class="mono compare-latency" data-latency>Latency: -</p><p class="muted small compare-note" data-note></p><ol class="results compare-results" data-results></ol></div>
+      <div class="card compare-col" data-compare-col="hybrid"><h2>Hybrid</h2><p class="muted">RRF fusion of BM25 and Vectorize, no rerank.</p><p class="mono compare-latency" data-latency>Latency: -</p><p class="muted small compare-note" data-note></p><ol class="results compare-results" data-results></ol></div>
+      <div class="card compare-col" data-compare-col="hybrid-rerank"><h2>Hybrid + rerank</h2><p class="muted">Hybrid RRF plus rerank of the top 20.</p><p class="mono compare-latency" data-latency>Latency: -</p><p class="muted small compare-note" data-note></p><ol class="results compare-results" data-results></ol></div>
+    </div>
+    <p class="muted small">Click a result to follow it: it is highlighted in every column, and the Following strip shows its rank in each column ("outside top 5" when absent).</p>
   </section>
 
   <!-- ============ COLLECTIONS ============ -->
@@ -207,7 +224,7 @@
         <h2>What this adds to your free budget</h2>
         <dl>
           <div><dt>Vector storage</dt><dd><span class="bar"><span class="bar-fill" id="budget-vec-bar" style="width:0%"></span></span> <span class="mono small" id="budget-vec-text">New: 0 of 13,020 vectors. Used: not reported by the API yet.</span></dd></div>
-          <div><dt>Embedding cost (neurons)</dt><dd class="mono" id="budget-neurons">0 in phase 1. Embeddings arrive in phase 2.</dd></div>
+          <div><dt>Embedding cost (neurons)</dt><dd class="mono" id="budget-neurons">About 1 neuron per chunk to embed.</dd></div>
           <div><dt>Keyword-index writes</dt><dd class="mono" id="budget-writes">Shown after the first batch: 2 rows per chunk, plus 1 job row.</dd></div>
         </dl>
         <p class="muted small">If neurons run out, indexing pauses and resumes at 7:00 PM ET (00:00 UTC). Search keeps working keyword-only.</p>
@@ -273,8 +290,8 @@
     <div id="meters"></div>
     <div class="card">
       <h2>Budget guards</h2>
-      <label class="check"><input type="checkbox" id="guard-rerank" checked> Turn reranking off at 90% of daily neurons <span class="muted">(applies in phase 2)</span></label>
-      <label class="check"><input type="checkbox" id="guard-ai" checked> Turn AI answers off at 85% of daily neurons <span class="muted">(applies in phase 2)</span></label>
+      <label class="check"><input type="checkbox" id="guard-rerank" checked> Turn reranking off at 90% of daily neurons</label>
+      <label class="check"><input type="checkbox" id="guard-ai" checked> Turn AI answers off at 85% of daily neurons <span class="muted">(applies in a later phase)</span></label>
       <label class="check"><input type="checkbox" id="guard-semantic" checked> Fall back to keyword-only when neurons or monthly vector queries run out</label>
       <p class="muted small">Guard choices are saved on this device.</p>
     </div>
@@ -317,6 +334,7 @@
     <div><dt>Keyword rank</dt><dd class="mono" id="drawer-kw">-</dd></div>
     <div><dt>Semantic rank</dt><dd class="mono" id="drawer-sem">-</dd></div>
     <div><dt>RRF score</dt><dd class="mono" id="drawer-rrf">-</dd></div>
+    <div><dt>Rerank score</dt><dd class="mono" id="drawer-rerank">-</dd></div>
     <div><dt>BM25</dt><dd class="mono" id="drawer-bm25">-</dd></div>
     <div><dt>Chunk</dt><dd class="mono" id="drawer-chunk">-</dd></div>
   </dl>
@@ -324,7 +342,7 @@
 </aside>
 
 <footer class="footer">
-  <p class="muted small">SearchMesh, phase 1: keyword search (BM25), browser-chunked upload, usage meters. Semantic search, RRF, reranking, and Compare arrive in phase 2. Benchmarks arrive in phase 5. All figures shown come from the API; where the API reports nothing yet, the UI shows a dash.</p>
+  <p class="muted small">SearchMesh, phase 2: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, and Compare. Benchmarks arrive in phase 5. All figures shown come from the API; where the API reports nothing yet, the UI shows a dash.</p>
 </footer>
 
 <script src="app.js"></script>
