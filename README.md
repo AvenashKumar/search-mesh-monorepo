@@ -12,8 +12,8 @@ Live at https://search.avenash-kumar.com (once deployed).
 - TypeScript, Hono on one API Worker; the web app is served as static assets
   from the same Worker.
 - D1 + FTS5 for keyword search, metadata, ACLs, jobs, and audit.
-- Vectorize (`bge-small-en-v1.5`, 384-d, one namespace per workspace) for
-  semantic search.
+- Vectorize (`bge-small-en-v1.5`, 384-d, one index with a `workspace_id`
+  metadata filter) for semantic search.
 - Workers AI for embeddings, reranking, and small LLM answers.
 - R2 for originals. Queues for crawl and sync. Durable Objects with SQLite
   for MCP sessions and budget counters.
@@ -72,6 +72,7 @@ such as `YOUR_API_TOKEN`.
 1. Foundations: workspaces, collections, browser-chunked upload, ingest API
    (202 + job id), D1 keyword search, search UI, sign-in.
 2. Hybrid: embeddings, Vectorize, RRF, query router, rerank top 20, Compare.
+   Done: live at https://search.avenash-kumar.com, version 0.2.0.
 3. Security: workspace isolation, document ACLs, audit log, tests.
 4. Crawler: same-site recursive crawl via Queues, robots.txt, sitemap.
 5. Benchmarks: BEIR SciFact and NFCorpus, measured numbers only.

@@ -15,6 +15,7 @@ import {
   type JobRow,
 } from "./db";
 import { requireBudget, recordUsage } from "./budget";
+import { embedChunksBestEffort, type ChunkToEmbed } from "./embeddings";
 
 export const MAX_CHUNKS_PER_REQUEST = 200;
 export const MAX_CHUNK_CHARS = 2_000;
@@ -172,7 +173,9 @@ export async function contentHashForDocument(doc: IngestDocumentInput): Promise<
  * Insert one document, its chunks, and its FTS5 rows. The FTS table is an
  * external-content table, so each FTS row is inserted with the chunk's
  * rowid: INSERT INTO chunks_fts(rowid, text) SELECT rowid, text FROM
- * chunks WHERE id = ?.
+ * chunks WHERE id = ?. Returns the new chunk ids and texts so the caller
+ * can embed them (phase 2); chunks start embedded = 0 and are marked
+ * embedded = 1 by the embedding step.
  */
 export async function insertDocumentWithChunks(
   db: D1Database,
@@ -181,7 +184,7 @@ export async function insertDocumentWithChunks(
   doc: IngestDocumentInput,
   contentHash: string,
   ownerUserId: string | null,
-): Promise<{ documentId: string; newChunks: number }> {
+): Promise<{ documentId: string; newChunks: number; chunks: ChunkToEmbed[] }> {
   const documentId = newId();
   const createdAt = nowMs();
   const statements: D1PreparedStatement[] = [];
@@ -201,8 +204,15 @@ export async function insertDocumentWithChunks(
       .bind(documentId, workspaceId, principal),
   );
   const ordered = doc.chunks.slice().sort((a, b) => a.ord - b.ord);
+  const insertedChunks: ChunkToEmbed[] = [];
   for (const chunk of ordered) {
     const chunkId = newId();
+    insertedChunks.push({
+      id: chunkId,
+      document_id: documentId,
+      collection_id: collectionId,
+      text: chunk.text,
+    });
     statements.push(
       db
         .prepare(
@@ -219,7 +229,7 @@ export async function insertDocumentWithChunks(
     );
   }
   await runBatched(db, statements);
-  return { documentId, newChunks: ordered.length };
+  return { documentId, newChunks: ordered.length, chunks: insertedChunks };
 }
 
 export interface ProcessResult {
@@ -258,6 +268,7 @@ export async function processIngestDocuments(
     let newDocuments = 0;
     let skippedDocuments = 0;
     let rowsWritten = 0;
+    const newChunks: ChunkToEmbed[] = [];
     for (const doc of documents) {
       const hash = await contentHashForDocument(doc);
       const existing = await db
@@ -281,10 +292,17 @@ export async function processIngestDocuments(
       );
       newDocuments += 1;
       doneChunks += inserted.newChunks;
+      newChunks.push(...inserted.chunks);
       // One chunks row plus one FTS row per chunk, one documents row plus
       // one ACL row per document.
       rowsWritten += inserted.newChunks * 2 + 2;
     }
+    // Phase 2: embed the new chunks and upsert their vectors. Best effort
+    // and never fatal to the job: a failure or an exhausted neurons budget
+    // leaves the chunks embedded = 0, and the lazy backfill in search
+    // picks them up later. Runs for both the inline path and the queue
+    // consumer, since both go through this function.
+    await embedChunksBestEffort(env, workspaceId, newChunks);
     await db
       .prepare(
         "UPDATE jobs SET status = 'done', done_chunks = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",

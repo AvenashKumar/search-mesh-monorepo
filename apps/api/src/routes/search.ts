@@ -1,8 +1,9 @@
 // Search route.
-//   GET /api/workspaces/:id/search?q=<query>&limit=10&offset=0&strategy=keyword
-// Phase 1 serves keyword only. strategy=adaptive behaves as keyword and
-// says so in the explain object; semantic and hybrid return 400
-// unsupported_strategy until phase 2.
+//   GET /api/workspaces/:id/search?q=<query>&limit=10&offset=0&strategy=keyword&rerank=true
+// Phase 2 serves keyword, semantic, hybrid, and adaptive. strategy=adaptive
+// is resolved by the rule-based router in lib/search.ts; strategy=hybrid
+// (and adaptive routed to hybrid) reranks the fused top 20 by default,
+// unless rerank=false is passed.
 
 import { Hono } from "hono";
 import type { Env } from "../env";
@@ -10,9 +11,11 @@ import { badRequest } from "../lib/errors";
 import { getSessionUser } from "../lib/auth";
 import { requireWorkspaceRead, SAMPLE_WORKSPACE_ID } from "../lib/access";
 import { ensureSampleWorkspace } from "../lib/seed";
-import { keywordSearch } from "../lib/search";
+import { runSearch, type Strategy } from "../lib/search";
 
 const search = new Hono<{ Bindings: Env }>();
+
+const STRATEGIES: Strategy[] = ["keyword", "semantic", "hybrid", "adaptive"];
 
 search.get("/api/workspaces/:id/search", async (c) => {
   const workspaceId = c.req.param("id");
@@ -32,15 +35,27 @@ search.get("/api/workspaces/:id/search", async (c) => {
   const offsetRaw = Number(c.req.query("offset") ?? "0");
   const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, Math.floor(limitRaw))) : 10;
   const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
-  const strategy = c.req.query("strategy") ?? "keyword";
-  if (strategy !== "keyword" && strategy !== "adaptive") {
+  const strategyRaw = c.req.query("strategy") ?? "keyword";
+  if (!(STRATEGIES as string[]).includes(strategyRaw)) {
     throw badRequest(
       "unsupported_strategy",
-      `Search strategy "${strategy}" is not available in phase 1 (keyword only); it arrives in phase 2`,
+      `Unknown search strategy "${strategyRaw}"; use keyword, semantic, hybrid, or adaptive`,
     );
   }
-  const outcome = await keywordSearch(c.env, workspaceId, q, limit, offset, {
+  const strategy = strategyRaw as Strategy;
+  const rerankRaw = c.req.query("rerank");
+  // Reranking defaults on for the fused paths (hybrid and adaptive), off
+  // for keyword (nothing to rerank) and semantic unless requested. An
+  // explicit rerank=true or rerank=false always wins.
+  const rerank =
+    rerankRaw === "true"
+      ? true
+      : rerankRaw === "false"
+        ? false
+        : strategy === "hybrid" || strategy === "adaptive";
+  const outcome = await runSearch(c.env, workspaceId, q, limit, offset, {
     strategy,
+    rerank,
     userId: user?.id ?? null,
   });
   return c.json(outcome);

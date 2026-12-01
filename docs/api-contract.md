@@ -1,4 +1,4 @@
-# SearchMesh API contract (phase 1)
+# SearchMesh API contract (phase 2)
 
 This is the contract every piece of SearchMesh builds against. The frontend,
 the Worker, and the tests all use these shapes. Change it only by agreement,
@@ -87,13 +87,56 @@ layer). The server never parses file bytes: the 10 ms CPU limit rules it out.
   `{ "error": { "code": "budget_exceeded", "message": "Daily D1 write budget exhausted, try again after <reset>" } }`
   when the daily D1 write budget would be exceeded.
 
-## Search (keyword, phase 1)
+## Embeddings and Vectorize (phase 2)
 
-- `GET /api/workspaces/:id/search?q=<query>&limit=10&offset=0` ->
+- Every chunk is embedded at ingest time with Workers AI
+  `@cf/baai/bge-small-en-v1.5` (384-d) and upserted to the Vectorize index
+  `searchmesh-vectors` (cosine), in both the inline path and the queue
+  consumer, since both go through the same ingest function. Embedding never
+  fails an upload: when the AI or Vectorize binding is missing, when the
+  neurons budget is exhausted, or when any call fails, the chunks stay
+  embedded = 0 and the lazy backfill below picks them up later.
+- Every vector carries metadata `workspace_id`, `chunk_id`, `document_id`,
+  and `collection_id`, and every semantic query filters on `workspace_id`.
+  The index has a string metadata index on `workspace_id` (created
+  2026-11-30, before the first vector was written); without it Vectorize
+  rejects a filtered query, and only vectors inserted after it exists are
+  filterable. Chunk text is always re-read from D1 with a workspace
+  filter, so a stale or wrong vector id can never leak another
+  workspace's text.
+- The Worker writes vectors through the Vectorize binding
+  (`env.VECTORS.upsert`), the documented Workers path. It never calls the
+  Vectorize REST insert endpoint: the Worker holds no Cloudflare API
+  token, and the REST endpoint silently accepts a JSON
+  `{"vectors": [...]}` body while inserting 0 vectors (phase 0 spike 4).
+  Any future offline or scripted insert that uses the REST endpoint MUST
+  use the documented NDJSON multipart form.
+- Backfill: `chunks.embedded` (migration 0002) marks which chunks have a
+  vector. The first semantic or hybrid search of a workspace embeds up to
+  50 chunks with embedded = 0, oldest first, then runs the search. This
+  is how the sample corpus, seeded in phase 1 before embeddings existed,
+  gets vectors on the live site. Fresh seeds embed at seed time. Backfill
+  is capped and best effort: a neurons shortfall or any failure skips it
+  and the search still runs.
+- Neuron accounting: the Worker counts estimated neurons per AI call
+  against the 10,000 per day budget, using the published per-token rates
+  (Workers AI pricing page, updated 2026-11-18, checked 2026-11-30):
+  bge-small-en-v1.5 costs 1,841 neurons per 1M input tokens and
+  bge-reranker-base costs 283 neurons per 1M input tokens. AI.run does
+  not return token counts, so input tokens are estimated as
+  ceil(characters / 4) and the result is rounded up to at least 1 neuron
+  per call. This is SearchMesh's accounting estimate, not the provider
+  bill; the Cloudflare Workers AI dashboard is the source of truth.
+  Roughly, one 2,000-character chunk costs 1 neuron to embed, one query
+  costs 1 neuron, and reranking 20 chunks costs about 3 neurons.
+
+## Search (keyword, semantic, hybrid, adaptive; phase 2)
+
+- `GET /api/workspaces/:id/search?q=<query>&limit=10&offset=0&strategy=keyword&rerank=true` ->
   ```
   {
     "query": "string",
-    "mode": "keyword",
+    "mode": "keyword|semantic|hybrid",
     "degraded": false,
     "results": [
       {
@@ -103,17 +146,73 @@ layer). The server never parses file bytes: the 10 ms CPU limit rules it out.
         "title": "string",
         "snippet": "string",
         "keyword_rank": 1,
-        "semantic_rank": null,
-        "rrf_score": null,
+        "semantic_rank": 2,
+        "rrf_score": 0.01639,
+        "rerank_score": 0.87,
         "bm25": -1.23
       }
     ],
     "total": 42,
-    "latency_ms": 12,
+    "latency_ms": 120,
+    "explain": {
+      "query_type": "question|keywords",
+      "strategy": "keyword|semantic|hybrid|adaptive",
+      "keyword_weight": 0.5,
+      "semantic_weight": 0.5,
+      "neurons_used": 4,
+      "reranked": true,
+      "latency": {
+        "keyword_ms": 3,
+        "embed_ms": 40,
+        "vector_ms": 25,
+        "fuse_ms": 45,
+        "acl_ms": 2
+      }
+    },
     "budget": { "name": "d1_reads", "remaining": 4499000, "limit": 4500000, "reset_at": "2026-12-01T00:00:00Z" }
   }
   ```
 - `q` is required, at most 500 characters. `limit` defaults to 10, max 50.
+- Strategies: `keyword` (BM25 only), `semantic` (Vectorize only),
+  `hybrid` (RRF fusion of both), `adaptive` (resolved by the router
+  below). `mode` is the strategy that actually ran: adaptive resolved to
+  keyword reports mode `keyword`; a degraded hybrid reports mode
+  `keyword`. `explain.strategy` always carries the requested strategy.
+- Weights: keyword 1 / 0, semantic 0 / 1, hybrid 0.5 / 0.5, adaptive from
+  the router. The adaptive router rules: a question (ends with "?" or
+  starts with who, what, when, where, why, how, is, are, can, does, do,
+  should) resolves to hybrid with 0.2 keyword / 0.8 semantic; a short
+  query of 1 to 3 terms resolves to keyword with 1 / 0; a longer
+  declarative query (4+ terms) resolves to hybrid with 0.5 / 0.5.
+- RRF fusion uses k = 60: score = keyword_weight / (60 + keyword_rank) +
+  semantic_weight / (60 + semantic_rank). Each side contributes its top
+  50 candidates. A result in one list only scores from that list.
+  `rrf_score` is null for pure keyword and pure semantic results.
+  `keyword_rank` is null for pure semantic results, `semantic_rank` is
+  null for pure keyword results, and `bm25` is null for results that did
+  not come from the keyword side.
+- Reranking: `rerank=true` reranks the fused (or semantic) top 20 with
+  `@cf/baai/bge-reranker-base` and orders results by rerank score, with
+  the per-result score in `rerank_score` (null when not reranked).
+  Reranking defaults on for hybrid and adaptive, off for keyword and
+  semantic unless requested; an explicit `rerank=true` or `rerank=false`
+  always wins. A rerank budget shortfall or failure skips reranking
+  silently and the fused order stands, with `explain.reranked` false.
+- `total` is the FTS match count for keyword, the number of Vectorize
+  matches (at most 50) for semantic, and the size of the fused candidate
+  set for hybrid.
+- Latency: `keyword_ms` is the FTS query, `embed_ms` the query embedding,
+  `vector_ms` the Vectorize query, `fuse_ms` fusion plus reranking,
+  `acl_ms` the D1 re-read of chunk text with the workspace filter (the
+  isolation re-check). `explain.neurons_used` counts the query embedding
+  plus reranking, plus any backfill the search triggered.
+- Degraded behavior: when the neurons budget is exhausted, or when the AI
+  or Vectorize binding is missing, semantic and hybrid searches fall back
+  to keyword-only with `"degraded": true` and a `"reason"` string the UI
+  shows verbatim, for example "Semantic search paused until
+  2026-12-01T00:00:00.000Z, showing keyword results only". The response
+  still carries keyword results, mode `keyword`, and the requested
+  strategy in `explain.strategy`.
 - Snippets are built from the matched chunk text with the query terms marked
   by the client, never by returning raw HTML.
 - The sample workspace is searchable at `GET /api/workspaces/sample/search`
@@ -122,7 +221,7 @@ layer). The server never parses file bytes: the 10 ms CPU limit rules it out.
   search, batched, and only for signed-in workspaces; sample searches are not
   logged).
 
-## Budgets (phase 1)
+## Budgets (phase 2)
 
 Tracked in the BudgetCounter Durable Object (SQLite) per workspace per day,
 keyed by UTC date. The Worker checks before doing the work and records the
@@ -134,8 +233,12 @@ actual usage after.
 - `d1_writes`: 100,000 per account per day; SearchMesh stops at 90,000.
 - `worker_requests`: 100,000 per day; counted per workspace, soft limit only
   (the Worker cannot stop Cloudflare from counting, so this meter is advisory).
-- `neurons`: 10,000 per day; phase 1 uses none (no embeddings yet), the meter
-  shows 10,000 remaining until phase 2.
+- `neurons`: 10,000 per day; phase 2 uses them for chunk embeddings (1
+  neuron per chunk as a rough estimate), query embeddings (1 neuron per
+  search), and reranking (about 3 neurons per top-20 rerank). See the
+  Embeddings section for the rates and the estimation method. When the
+  budget is exhausted, semantic and hybrid search fall back to
+  keyword-only and ingest leaves new chunks unembedded for the backfill.
 - `GET /api/workspaces/:id/budgets` ->
   `{ "budgets": [ { "name", "used", "limit", "remaining", "reset_at" } ] }`.
   `reset_at` is always the next 00:00 UTC; the UI renders it in the viewer's
@@ -147,7 +250,8 @@ actual usage after.
   `{ "ok": true, "version": "0.1.0" }`.
 - The app is one page with views switched client-side: search, add source
   (upload wizard), jobs, collections, budgets, benchmarks (phase 5 stub that
-  says measured numbers only, none yet), compare (phase 2 stub).
+  says measured numbers only, none yet), compare (live in phase 2: BM25,
+  Vector, Hybrid, and Hybrid + rerank side by side for one query).
 - Light and dark mode with a visible toggle, persisted in localStorage.
 - Works at 390px width: no horizontal page scroll, search box full width.
 
@@ -159,17 +263,18 @@ actual usage after.
 ## UX alignment (searchmesh-ux-spec.md)
 
 - Search home is the search box, not a dashboard. Strategy is a segmented
-  control: `keyword | semantic | hybrid | adaptive`. Phase 1 serves
-  `keyword` only; the other options render disabled with a note that they
-  arrive in phase 2, except `adaptive` which behaves as `keyword` in phase 1
-  and says so.
-- `GET /api/workspaces/:id/search` accepts `strategy` and, from phase 2,
-  `rerank=true`. The response `explain` object carries the detected query
-  type, the keyword/semantic weights used, and a latency breakdown
-  (`keyword_ms`, `embed_ms`, `vector_ms`, `fuse_ms`, `acl_ms`).
+  control: `keyword | semantic | hybrid | adaptive`. All four are live in
+  phase 2.
+- `GET /api/workspaces/:id/search` accepts `strategy` and `rerank=true`.
+  The response `explain` object carries the detected query type, the
+  keyword/semantic weights used, the neurons used by this search, whether
+  the results were reranked, and a latency breakdown (`keyword_ms`,
+  `embed_ms`, `vector_ms`, `fuse_ms`, `acl_ms`).
 - Result cards show `Keyword #n` and `Semantic #n` badges (text, never
-  colour alone) and an RRF score bar. Phase 1 results carry `keyword_rank`
-  and `bm25`; `semantic_rank` and `rrf_score` are null until phase 2.
+  colour alone) and an RRF score bar. Keyword results carry `keyword_rank`
+  and `bm25` with `semantic_rank`, `rrf_score`, and `rerank_score` null;
+  semantic results carry `semantic_rank`; hybrid results carry all three
+  plus `rerank_score` when reranked.
 - The top bar shows a budget pill (`<used> / <limit>` for neurons) fed by
   `GET /api/workspaces/:id/budgets`. The Usage page renders the same data
   with per-meter status (OK, Watch at 70%, Near limit at 90%) and reset times

@@ -7,6 +7,7 @@
 import type { Env } from "../env";
 import { nowMs } from "./db";
 import { contentHashForDocument, insertDocumentWithChunks, type IngestDocumentInput } from "./ingest";
+import { embedChunksBestEffort, type ChunkToEmbed } from "./embeddings";
 import { SAMPLE_WORKSPACE_ID } from "./access";
 
 export const SAMPLE_COLLECTION_ID = "sample-collection";
@@ -87,7 +88,7 @@ export const SAMPLE_DOCS: IngestDocumentInput[] = [
         ord: 0,
       },
       {
-        text: "RRF arrives in SearchMesh phase 2, together with embeddings and Vectorize semantic search. Phase 1 serves keyword search only.",
+        text: "RRF shipped in SearchMesh phase 2, together with embeddings and Vectorize semantic search. Keyword search alone was phase 1.",
         ord: 1,
       },
     ],
@@ -107,7 +108,7 @@ export const SAMPLE_DOCS: IngestDocumentInput[] = [
     source: "sample/vectorize.md",
     chunks: [
       {
-        text: "Vectorize is Cloudflare's vector database. SearchMesh will store one 384-dimensional embedding per chunk and query the nearest neighbours for semantic search in phase 2.",
+        text: "Vectorize is Cloudflare's vector database. SearchMesh stores one 384-dimensional embedding per chunk and queries the nearest neighbours for semantic search.",
         ord: 0,
       },
     ],
@@ -130,9 +131,10 @@ export async function ensureSampleWorkspace(env: Env): Promise<void> {
     .prepare("INSERT INTO collections (id, workspace_id, name, created_at) VALUES (?, ?, ?, ?)")
     .bind(SAMPLE_COLLECTION_ID, SAMPLE_WORKSPACE_ID, "Sample collection", now)
     .run();
+  const seededChunks: ChunkToEmbed[] = [];
   for (const doc of SAMPLE_DOCS) {
     const hash = await contentHashForDocument(doc);
-    await insertDocumentWithChunks(
+    const inserted = await insertDocumentWithChunks(
       db,
       SAMPLE_WORKSPACE_ID,
       SAMPLE_COLLECTION_ID,
@@ -140,5 +142,12 @@ export async function ensureSampleWorkspace(env: Env): Promise<void> {
       hash,
       null,
     );
+    seededChunks.push(...inserted.chunks);
   }
+  // Phase 2: embed the sample chunks at seed time, so a fresh seed is
+  // searchable semantically at once. Best effort: without AI or Vectorize
+  // bindings (unit tests) the chunks stay embedded = 0 and the lazy
+  // backfill in search covers them. Workspaces seeded in phase 1, before
+  // embeddings existed, are covered by that same backfill.
+  await embedChunksBestEffort(env, SAMPLE_WORKSPACE_ID, seededChunks);
 }
