@@ -303,7 +303,7 @@
   function renderScopeChip() {
     var chip = $('scope-chip');
     if (state.workspaceId === SAMPLE_WORKSPACE) {
-      chip.textContent = 'Searching: Sample corpus (BEIR SciFact slice, 1,000 docs)';
+      chip.textContent = 'Searching: Sample corpus (8 docs about search)';
       return;
     }
     if (!state.collections.length) { chip.textContent = 'Searching: this workspace (no collections yet)'; return; }
@@ -578,7 +578,7 @@
     if (!state.collections.length) {
       empty.hidden = false;
       empty.textContent = state.workspaceId === SAMPLE_WORKSPACE
-        ? 'The sample workspace has one read-only corpus (BEIR SciFact slice, 1,000 docs). Sign in to create your own collections.'
+        ? 'The sample workspace has one read-only corpus (8 short docs about search itself). Sign in to create your own collections.'
         : 'No collections yet. Create one, then add a source.';
       return;
     }

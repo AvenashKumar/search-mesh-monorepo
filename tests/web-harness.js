@@ -197,6 +197,14 @@ async function main() {
   $('opt-rerank').checked = true;
   $('opt-rerank').dispatchEvent(new window.Event('change', { bubbles: true }));
 
+  // 3d. Sample buttons load the query that returns results from the 8-doc corpus
+  click($('sample-try'));
+  await sleep(20);
+  check('sample try loads the BM25 sample query', $('q').value === 'how does BM25 rank documents', $('q').value);
+  check('sample try searches and renders results', doc.querySelectorAll('#results .result-card').length === 2);
+  check('sample offer says 8 docs, not a 1,000-doc slice', text($('sample-offer')).includes('8 short documents') && !text($('sample-offer')).includes('1,000'));
+  check('scope chip says 8 docs', text($('scope-chip')).includes('8 docs'));
+
   // 4. Keyboard: / focuses search, arrows move, Enter opens drawer
   doc.body.focus();
   doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: '/', bubbles: true }));

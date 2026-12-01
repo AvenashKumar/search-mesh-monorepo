@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="SearchMesh logo">
+  <title>SearchMesh</title>
+  <rect x="8" y="8" width="496" height="496" rx="120" fill="#2450D6"/>
+  <g fill="none" stroke="#ffffff" stroke-width="46" stroke-linecap="round">
+    <circle cx="225" cy="215" r="105"/>
+    <line x1="300" y1="290" x2="395" y2="385"/>
+  </g>
+  <g stroke="#ffffff" stroke-width="10" opacity="0.65">
+    <line x1="225" y1="215" x2="180" y2="170"/>
+    <line x1="225" y1="215" x2="270" y2="170"/>
+    <line x1="225" y1="215" x2="180" y2="260"/>
+    <line x1="225" y1="215" x2="270" y2="260"/>
+    <line x1="180" y1="170" x2="270" y2="170"/>
+    <line x1="270" y1="170" x2="270" y2="260"/>
+    <line x1="270" y1="260" x2="180" y2="260"/>
+    <line x1="180" y1="260" x2="180" y2="170"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="180" cy="170" r="12"/>
+    <circle cx="270" cy="170" r="12"/>
+    <circle cx="180" cy="260" r="12"/>
+    <circle cx="270" cy="260" r="12"/>
+    <circle cx="225" cy="215" r="12"/>
+  </g>
+</svg>

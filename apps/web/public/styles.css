@@ -70,7 +70,8 @@ a { color: var(--accent); }
   background: var(--surface); border-bottom: 1px solid var(--border);
   padding: 10px 16px; position: sticky; top: 0; z-index: 20;
 }
-.logo { font-weight: 700; font-size: 18px; color: var(--ink); text-decoration: none; }
+.logo { font-weight: 700; font-size: 18px; color: var(--ink); text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
+.logo-mark { width: 28px; height: 28px; border-radius: 7px; display: block; }
 .logo span { color: var(--accent); }
 .mainnav { display: flex; gap: 2px; flex-wrap: wrap; }
 .nav-link { color: var(--secondary); text-decoration: none; padding: 6px 10px; border-radius: 8px; font-size: 14px; }

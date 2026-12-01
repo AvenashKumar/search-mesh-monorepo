@@ -1,41 +1,205 @@
 # SearchMesh
 
-Open-source, privacy-first hybrid search: keyword (BM25) plus semantic search
-fused with RRF, adaptive query routing, permission-aware retrieval, a REST
-ingest API, an MCP server, a website crawler, and a benchmark page with
-measured results. Not a chatbot.
+SearchMesh is an open-source search engine you can run yourself. You put
+your own documents in, and it finds the right ones when you ask a question
+or type keywords. It is privacy-first: your documents stay in your own
+workspace, and nobody else's search can ever see them. It is not a chatbot;
+it finds documents, it does not chat.
 
-Live at https://search.avenash-kumar.com (once deployed).
+Live at https://search.avenash-kumar.com
+
+## How search works here
+
+If you are new to search, here is the whole idea in plain language. There
+are two ways to find a document, and SearchMesh uses both, then combines
+them.
+
+### 1. Keyword search (BM25)
+
+Keyword search looks for the exact words you typed. If you search for
+"BM25 ranking", it finds documents that contain the words "BM25" and
+"ranking", and it ranks them with a formula called BM25. The formula gives
+more points when a word appears often in a document, and more points when
+the word is rare across all documents (a rare word is a stronger clue than
+a common one like "the"). It is like Ctrl+F, but ranked instead of just
+matching.
+
+Under the hood, keyword search runs on D1, which is Cloudflare's
+serverless SQLite database, using its built-in full-text index called FTS5.
+FTS5 keeps a list of every word and which documents contain it, so a
+keyword search is a fast lookup, not a scan of every document.
+
+### 2. Semantic search (embeddings and vectors)
+
+Semantic search finds documents by meaning, not by exact words. It works
+by turning every piece of text into a list of 384 numbers, called an
+embedding (or vector). Texts with similar meaning get similar numbers, so
+"dog" and "puppy" end up close together even though the words are
+different. When you search, your query is turned into the same kind of
+list of numbers, and the system finds the document numbers closest to it.
+
+The numbers are made by a small AI model called bge-small-en-v1.5, run on
+Workers AI (Cloudflare's way to run AI models). The numbers are stored in
+Vectorize, Cloudflare's vector database, which is built to find the
+nearest numbers quickly. Each stored vector is tagged with the workspace
+it belongs to, so a search only ever returns vectors from your workspace.
+
+Making embeddings costs a resource called neurons. Workers AI gives
+10,000 neurons a day on the free plan, and each chunk of text costs a
+few neurons to embed. When the daily neurons run out, semantic search
+pauses and the system falls back to keyword-only search, and the UI says
+so plainly.
+
+### 3. Hybrid search (RRF fusion)
+
+Hybrid search runs keyword search and semantic search at the same time,
+then merges the two ranked lists into one. The merging method is called
+Reciprocal Rank Fusion, or RRF. It works by giving each result points
+based on its position in each list: 1st place gets more points than 10th
+place, and a result that ranks well in both lists gets points from both.
+The formula is 1 / (60 + rank), summed over both lists, so a document
+that is 1st in keyword and 2nd in semantic beats a document that is 1st
+in only one list. The number 60 is a constant called k; it keeps the
+scores from being dominated by a single list.
+
+### 4. Reranking
+
+After hybrid search merges the lists, the top 20 results are passed to a
+second, smarter model called bge-reranker-base. It reads your query and
+each result together, one pair at a time, and gives each pair a relevance
+score. This is slower than the first pass but more accurate, because the
+model actually compares the query to the text instead of just comparing
+numbers. The final order is the reranked order.
+
+### 5. Adaptive routing
+
+Adaptive routing picks the strategy for you based on what you typed. A
+question ("how does BM25 rank documents?") goes to hybrid search with
+more weight on meaning. A short query of one to three words ("BM25") stays
+keyword-only, because exact words are the best clue. A longer statement
+goes to hybrid with equal weight. The routing is a small set of rules,
+not a model, so it is fast and predictable.
+
+### 6. Workspaces and permissions
+
+A workspace is a private space that holds your documents. Every document,
+chunk, and search result carries the workspace it belongs to, and every
+query filters on it, in the keyword search, in the vector search, and
+again when the text is read back. That means a search can never return
+another workspace's documents. The sample workspace is public and holds
+the demo documents; your own workspaces need sign-in.
+
+### 7. Chunking
+
+Documents are split into small pieces called chunks (up to 2,000
+characters each) before they are searched. This happens in your browser,
+not on the server, because the Worker has a 10 ms CPU limit per request
+and parsing files on the server would blow past it. Each chunk is stored
+in D1 with its text, and its embedding is stored in Vectorize.
+
+## What is built so far
+
+### Phase 0: Spikes (measured, not guessed)
+
+Before building, four small experiments measured the real limits, and the
+results are in `docs/spikes.md`. Keyword search over 100 documents took
+2 to 5 ms. Writing one chunk costs about 5 to 6 database rows. The queue
+can process about 3,333 chunks a day on the free plan. Vectorize charges
+by how many dimensions a query scans, and filtering by workspace does not
+change the cost.
+
+### Phase 1: Foundations (live)
+
+Workspaces and collections, upload with browser-side chunking, an ingest
+API that accepts documents and returns a job id, keyword search over D1
+FTS5, the search UI, and sign-in with Google. The sample workspace holds
+8 short documents about search itself (BM25 ranking, SQLite FTS5,
+Cloudflare D1, Workers, Durable Objects, reciprocal rank fusion, Queues,
+and Vectorize), so a first-time visitor can search without an account.
+The sample query button loads "how does BM25 rank documents", which
+returns results in every search mode.
+
+### Phase 2: Hybrid search (live)
+
+The API now does embeddings, Vectorize semantic search, RRF fusion,
+rule-based routing, and reranking of the top 20, with a keyword-only
+fallback when neurons run out. It is live at version 0.2.0. The web UI
+is done too: all four strategy buttons (Keyword, Semantic, Hybrid,
+Adaptive) work and send the strategy to the API, the "Rerank top 20"
+checkbox sends an explicit on/off and respects the 90 percent neuron
+guard, and every result shows its real Keyword rank, Semantic rank, and
+RRF score from the API (a dash when one side did not rank it, never a
+made-up number), plus a rerank score when it was reranked. The Explain
+panel shows the real weights, the mode that actually ran, the neurons
+the search used, and the latency breakdown. The Compare screen runs one
+query four ways side by side (BM25, Vector, Hybrid, Hybrid plus
+rerank), and clicking a result follows it across the columns, showing
+its rank in each one. The sample query button loads "how does BM25 rank
+documents", which returns results in every search mode.
+
+### Phase 3: Security (planned)
+
+Workspace isolation checks, per-document access rules (ACLs), an audit
+log of who read what, and automated tests that prove a user never receives
+another workspace's documents.
+
+### Phase 4: Crawler (planned)
+
+A website crawler that follows links on one site, respects robots.txt and
+sitemaps, caps depth and page count, and skips pages whose content has not
+changed (by comparing a content hash). Crawling runs through Queues so it
+does not block searches.
+
+### Phase 5: Benchmarks (planned)
+
+Standard search test sets (BEIR SciFact and NFCorpus) run against the
+engine, reporting NDCG@10, Recall@10, MRR, and p95 latency. Only measured
+numbers are shown, never made-up ones.
+
+### Phase 6: MCP server (planned)
+
+A Model Context Protocol server so AI assistants can call SearchMesh with
+four tools: search_knowledge, get_document, list_collections, and
+get_document_chunks.
+
+### Phase 7: Federation (planned)
+
+A coordinator that queries several SearchMesh nodes at once, with a
+timeout per node, and merges partial results when a node is slow or down.
 
 ## Stack
 
-- TypeScript, Hono on one API Worker; the web app is served as static assets
-  from the same Worker.
-- D1 + FTS5 for keyword search, metadata, ACLs, jobs, and audit.
-- Vectorize (`bge-small-en-v1.5`, 384-d, one index with a `workspace_id`
-  metadata filter) for semantic search.
+- TypeScript, Hono on one API Worker. The web app is served as static
+  assets from the same Worker.
+- D1 + FTS5 for keyword search, metadata, permissions, jobs, and audit.
+- Vectorize (`bge-small-en-v1.5`, 384 numbers per vector, one index with a
+  `workspace_id` tag on every vector) for semantic search.
 - Workers AI for embeddings, reranking, and small LLM answers.
-- R2 for originals. Queues for crawl and sync. Durable Objects with SQLite
-  for MCP sessions and budget counters.
-- Files are parsed and chunked in the browser. The 10 ms CPU limit rules out
-  server-side parsing.
+- R2 for storing original uploaded files. Queues for crawl and sync work.
+  Durable Objects with SQLite for MCP sessions and budget counters.
+- Files are parsed and chunked in the browser. The 10 ms CPU limit rules
+  out server-side parsing.
 
 ## Free plan only
 
-Cloudflare Workers Free plan, no paid products, no AI Search (AutoRAG), no KV
-as a query cache. Design limits are in `docs/api-contract.md` and measured in
-`docs/spikes.md`. Past a daily cap, calls fail until 00:00 UTC (7 PM ET), so
-every feature has a budget guard and a designed fallback: hybrid search falls
-back to keyword-only when neurons are exhausted, and the UI says why.
+Cloudflare Workers Free plan, no paid products, no AI Search (AutoRAG), no
+KV as a query cache. Design limits are in `docs/api-contract.md` and
+measured in `docs/spikes.md`. Past a daily cap, calls fail until 00:00 UTC
+(7 PM ET), so every feature has a budget guard and a designed fallback:
+hybrid search falls back to keyword-only when neurons are exhausted, and
+the UI says why.
 
 ## Layout
 
 - `apps/api` - the Hono Worker, D1 migrations, wrangler config.
 - `apps/web/public` - the static web app (search-first home, compare, add
-  source, jobs, usage, benchmarks, sign-in, settings).
+  source, jobs, usage, benchmarks, sign-in, settings). The logo is
+  `logo.svg` (a magnifying glass with a mesh of connected nodes, in brand
+  blue #2450D6); the same file is the favicon, with `favicon.png` (48x48)
+  and `apple-touch-icon.png` (512x512) as fallbacks.
 - `packages/shared` - types shared by the Worker and the web app.
-- `docs/` - `api-contract.md` (the contract every piece builds against) and
-  `spikes.md` (phase 0 measurements).
+- `docs/` - `api-contract.md` (the contract every piece builds against)
+  and `spikes.md` (phase 0 measurements).
 
 ## Run locally
 
@@ -44,12 +208,19 @@ npm install
 npm run dev
 ```
 
-Local dev uses wrangler's local emulators for D1, R2, Vectorize, Queues, and
-Durable Objects. Apply the migrations locally with:
+Local dev uses wrangler's local emulators for D1, R2, Vectorize, Queues,
+and Durable Objects. Apply the migrations locally with:
 
 ```sh
 npx wrangler d1 migrations apply searchmesh --local
 ```
+
+Note: the real vector path does not run under local wrangler dev, because
+the AI binding needs remote access. Verify semantic and hybrid search on
+the deployed Worker. Also note that newly added vectors take a few minutes
+to become searchable in Vectorize, so a semantic search right after an
+upload can return nothing and then work a few minutes later. That is
+Vectorize catching up, not a bug.
 
 ## Secrets (names only, never values)
 
@@ -58,24 +229,10 @@ The Worker reads these from environment variables and GitHub Secrets:
 - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` - GitHub Secrets for the
   deploy workflow (per repo).
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` - Google OAuth for sign-in.
-- `GH_CLIENT_ID`, `GH_CLIENT_SECRET` - GitHub OAuth for sign-in (on hold; GitHub rejects secret names starting with `GITHUB_`).
+- `GH_CLIENT_ID`, `GH_CLIENT_SECRET` - GitHub OAuth for sign-in (on hold;
+  GitHub rejects secret names starting with `GITHUB_`).
 - `SESSION_SECRET` - signs the HttpOnly session cookie.
 
 No secrets, tokens, account IDs, emails, or credentials of any kind are
 committed to this repo. Placeholders in examples use obviously fake values
 such as `YOUR_API_TOKEN`.
-
-## Phases
-
-0. Spikes (`docs/spikes.md`): FTS5 bm25 and D1 rows per chunk, CPU of a
-   100-hit search, queue consumer CPU, Vectorize filter billing.
-1. Foundations: workspaces, collections, browser-chunked upload, ingest API
-   (202 + job id), D1 keyword search, search UI, sign-in.
-2. Hybrid: embeddings, Vectorize, RRF, query router, rerank top 20, Compare.
-   Done: live at https://search.avenash-kumar.com, version 0.2.0.
-3. Security: workspace isolation, document ACLs, audit log, tests.
-4. Crawler: same-site recursive crawl via Queues, robots.txt, sitemap.
-5. Benchmarks: BEIR SciFact and NFCorpus, measured numbers only.
-6. MCP server: search_knowledge, get_document, list_collections,
-   get_document_chunks.
-7. Federation coordinator with per-node timeouts and partial results.
