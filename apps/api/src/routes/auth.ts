@@ -30,6 +30,7 @@ import {
   verifyState,
 } from "../lib/auth";
 import { listUserWorkspaces } from "../lib/db";
+import { AUTH_AUDIT_WORKSPACE_ID, logAudit } from "../lib/audit";
 
 const auth = new Hono<{ Bindings: Env }>();
 
@@ -82,6 +83,7 @@ auth.get("/google/callback", async (c) => {
   try {
     const profile = await exchangeGoogleCode(c.env, code, redirectUri);
     const user = await upsertUser(c.env, "google", profile);
+    await logAudit(c.env, AUTH_AUDIT_WORKSPACE_ID, user.id, "auth.signin", user.id, "google");
     const cookie = await sessionCookieHeader(c.env.SESSION_SECRET ?? "", user.id);
     const res = c.redirect("/");
     res.headers.set("Set-Cookie", cookie);

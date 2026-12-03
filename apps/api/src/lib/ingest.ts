@@ -15,6 +15,7 @@ import {
   type JobRow,
 } from "./db";
 import { requireBudget, recordUsage } from "./budget";
+import { aclPrincipalFor } from "./acl";
 import { embedChunksBestEffort, type ChunkToEmbed } from "./embeddings";
 
 export const MAX_CHUNKS_PER_REQUEST = 200;
@@ -271,11 +272,16 @@ export async function processIngestDocuments(
     const newChunks: ChunkToEmbed[] = [];
     for (const doc of documents) {
       const hash = await contentHashForDocument(doc);
+      // Dedupe only against a document the uploader may read. Without the
+      // ACL check, re-uploading a document that exists but is hidden from
+      // the uploader would silently skip the upload and reveal, through
+      // the job counts, that a matching document exists.
       const existing = await db
         .prepare(
-          "SELECT id FROM documents WHERE workspace_id = ? AND content_hash = ?",
+          `SELECT d.id FROM documents d WHERE d.workspace_id = ? AND d.content_hash = ?
+           AND EXISTS (SELECT 1 FROM document_acls a WHERE a.document_id = d.id AND a.workspace_id = d.workspace_id AND a.principal IN (?, 'workspace'))`,
         )
-        .bind(workspaceId, hash)
+        .bind(workspaceId, hash, aclPrincipalFor(ownerUserId))
         .first<{ id: string }>();
       if (existing) {
         skippedDocuments += 1;

@@ -1,4 +1,4 @@
-# SearchMesh API contract (phase 2)
+# SearchMesh API contract (phase 3)
 
 This is the contract every piece of SearchMesh builds against. The frontend,
 the Worker, and the tests all use these shapes. Change it only by agreement,
@@ -58,6 +58,90 @@ and update the other pieces in the same change.
 - `POST /api/workspaces/:id/collections` `{ "name": "string" }` -> 201
   `{ "collection": { "id", "workspace_id", "name", "created_at" } }`.
 - `GET /api/workspaces/:id/collections` -> `{ "collections": [...] }`.
+- Every read endpoint filters on the caller's workspace_id in the
+  database query itself: collections, jobs, budgets, documents, and
+  search (see the Security section). A read that names another
+  workspace returns 404, never 403 and never that workspace's rows.
+
+## Documents and ACLs (phase 3)
+
+A document's allow-list lives in `document_acls`: one row per principal
+that may read it. A principal is `"workspace"` (every member of the
+document's workspace) or `"user:<user id>"` (one specific user). Ingest
+writes one row per document: the uploader's user principal, or
+`"workspace"` when there is no uploader (the seeded sample documents).
+The workspace owner can change the allow-list; the owner always keeps
+access and cannot remove themselves.
+
+- `GET /api/workspaces/:id/documents` -> `{ "documents": [...] }`,
+  newest first, limit 50. Only documents the caller may read are
+  listed; the rest are not counted or named.
+- `GET /api/workspaces/:id/documents/:documentId` ->
+  `{ "document": { "id", "workspace_id", "collection_id", "title", "source", "created_at" },
+     "chunks": [ { "id", "ord", "text" } ] }`.
+  A document the caller may not read returns 404, never 403, and the
+  denied read is written to the audit log.
+- `GET /api/workspaces/:id/documents/:documentId/acl` (workspace owner
+  only) -> `{ "document_id", "principals": ["user:<id>", "workspace"] }`.
+- `PUT /api/workspaces/:id/documents/:documentId/acl`
+  `{ "principals": ["workspace", "user:<id>"] }` (workspace owner only)
+  -> `{ "document_id", "principals": [...] }`. Replaces the whole
+  allow-list; the workspace owner's own principal is always kept. Each
+  principal must be `"workspace"` or `"user:<user id>"`, at most 100
+  principals. A non-owner gets 404. The change is written to the audit
+  log.
+- Search enforces the same allow-list in the database query: the
+  keyword results query, the keyword count query, and the chunk
+  re-read query each carry an `EXISTS` check on `document_acls`, so a
+  document the caller may not read is never returned and never counted.
+  A search that matches only hidden documents reports `total` 0.
+- Ingest dedupe is allow-list aware too: re-uploading a document whose
+  identical copy exists but is hidden from the uploader inserts a new
+  copy instead of silently skipping the upload (which would reveal,
+  through the job counts, that a matching document exists).
+
+## Audit log (phase 3)
+
+Security-relevant events are recorded in the D1 `audit_log` table with
+actor (`user_id`), action, target (`target_id`), detail, and timestamp
+(`created_at`). Events logged: `workspace.create`, `workspace.access_denied`
+(a non-member, or a signed-out visitor, tried to read a non-public
+workspace), `read.denied` (a member asked for a document whose
+allow-list does not include them, or an id that does not exist; the two
+are logged the same way), `acl.change`, `acl.access_denied`,
+`auth.signin` (stored under the pseudo-workspace `"auth"`, since a
+sign-in belongs to the account, not to one workspace), and `search`
+(signed-in searches only; sample searches are not logged). Successful
+reads are deliberately not logged: logging each one would burn the D1
+write budget on ordinary traffic.
+
+- `GET /api/workspaces/:id/audit?limit=50` (workspace owner only) ->
+  `{ "audit": [ { "id", "workspace_id", "user_id", "action", "target_id", "detail", "created_at" } ] }`,
+  newest first, limit clamped to 1..100, default 50. A non-owner gets 404.
+- Budget guard: every audit write first checks the `d1_writes` budget
+  for one row and skips the write when the day's budget is exhausted,
+  so the audit log can never push SearchMesh past its 90,000 writes per
+  day stop point. Audit is best effort: a logging failure never breaks
+  the request it logs.
+
+## Security model (phase 3)
+
+Isolation is enforced in three layers, and any one of them alone is
+enough to keep workspaces apart:
+1. The route checks workspace membership (`requireWorkspaceRead`):
+   the sample workspace is public, every other workspace needs a
+   signed-in member. A denied workspace read returns 404 (or 401 when
+   signed out) and is audit-logged.
+2. Every read query filters on `workspace_id` in D1, and every
+   document read also carries the ACL `EXISTS` check above, so a bug
+   in the route layer or in the application code cannot leak rows.
+   Vectorize matches are re-checked the same way when their chunk text
+   is re-read from D1.
+3. Tests prove it: `src/search-isolation.test.ts` runs against a real
+   local D1 and covers cross-workspace search, cross-workspace
+   document fetch, ACL-denied document fetch, ACL share and revoke,
+   the audit log, and a direct-D1 test that runs the app's SQL text
+   with attacker-chosen parameters and no application code in between.
 
 ## Ingest
 
@@ -200,7 +284,9 @@ layer). The server never parses file bytes: the 10 ms CPU limit rules it out.
   silently and the fused order stands, with `explain.reranked` false.
 - `total` is the FTS match count for keyword, the number of Vectorize
   matches (at most 50) for semantic, and the size of the fused candidate
-  set for hybrid.
+  set for hybrid. All three counts are ACL-filtered: they count only
+  documents the caller may read, so a query that matches only hidden
+  documents reports `total` 0.
 - Latency: `keyword_ms` is the FTS query, `embed_ms` the query embedding,
   `vector_ms` the Vectorize query, `fuse_ms` fusion plus reranking,
   `acl_ms` the D1 re-read of chunk text with the workspace filter (the
@@ -247,7 +333,7 @@ actual usage after.
 ## Static app
 
 - `GET /` serves the search-first home. `GET /health` returns
-  `{ "ok": true, "version": "0.1.0" }`.
+  `{ "ok": true, "version": "0.3.0" }`.
 - The app is one page with views switched client-side: search, add source
   (upload wizard), jobs, collections, budgets, benchmarks (phase 5 stub that
   says measured numbers only, none yet), compare (live in phase 2: BM25,
