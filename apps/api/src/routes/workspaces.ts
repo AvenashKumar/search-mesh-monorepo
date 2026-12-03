@@ -9,7 +9,8 @@ import { badRequest } from "../lib/errors";
 import { getSessionUser } from "../lib/auth";
 import { requireAuth, requireWorkspaceRead, SAMPLE_WORKSPACE_ID } from "../lib/access";
 import { ensureSampleWorkspace } from "../lib/seed";
-import { insertAudit, listUserWorkspaces, newId, nowMs } from "../lib/db";
+import { listUserWorkspaces, newId, nowMs } from "../lib/db";
+import { logAudit } from "../lib/audit";
 
 const workspaces = new Hono<{ Bindings: Env }>();
 
@@ -42,7 +43,7 @@ workspaces.post("/", async (c) => {
   )
     .bind(ws.id, user.id)
     .run();
-  await insertAudit(c.env.DB, ws.id, user.id, "workspace.create", ws.id, ws.name);
+  await logAudit(c.env, ws.id, user.id, "workspace.create", ws.id, ws.name);
   return c.json({ workspace: publicWorkspace(ws) }, 201);
 });
 

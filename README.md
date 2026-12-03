@@ -89,7 +89,45 @@ again when the text is read back. That means a search can never return
 another workspace's documents. The sample workspace is public and holds
 the demo documents; your own workspaces need sign-in.
 
-### 7. Chunking
+### 7. Per-document access lists (ACLs)
+
+Inside a workspace, each document has its own allow-list, called an
+access control list, or ACL. An allow-list is just a list of who may
+read that document. There are two kinds of entries on the list: the
+word `workspace`, which means every member of the workspace, and
+`user:` followed by one person's id, which means just that person.
+When you upload a document, only you are on its allow-list, so other
+members of the workspace cannot see it until the workspace owner adds
+them (or adds `workspace` to share it with everyone in the workspace).
+The owner of a workspace can always read and change every allow-list in
+it, and can never remove themselves from one.
+
+The important part is where the check happens. The allow-list is not
+checked only in the application code after the database has already
+returned the rows. It is checked inside the database query itself: the
+query says, in effect, "give me rows from this workspace AND only
+documents whose allow-list includes this caller". That way, even if the
+application code has a bug and asks for the wrong thing, the database
+still refuses to hand over rows the caller may not read. A search that
+matches only documents you cannot read returns an empty list and a
+total of zero, not a count that would reveal hidden documents exist.
+
+### 8. The audit log
+
+The audit log is a diary of security-relevant events, stored in the
+database. Each entry records who did it (the user id), what happened
+(the action, such as `read.denied` or `acl.change`), which document or
+workspace it was about, and when. It records denied reads (someone
+asking for a document they cannot read), denied workspace access,
+allow-list changes, sign-ins, and signed-in searches. It deliberately
+does not record every successful read, because writing a diary entry
+for every search would burn through the daily database write budget on
+ordinary traffic. The workspace owner can read the log for their
+workspace; nobody else can. Every diary entry first checks the daily
+write budget and skips itself if the budget is used up, so logging can
+never push the system past its limit of 90,000 database writes a day.
+
+### 9. Chunking
 
 Documents are split into small pieces called chunks (up to 2,000
 characters each) before they are searched. This happens in your browser,
@@ -137,11 +175,26 @@ rerank), and clicking a result follows it across the columns, showing
 its rank in each one. The sample query button loads "how does BM25 rank
 documents", which returns results in every search mode.
 
-### Phase 3: Security (planned)
+### Phase 3: Security (live)
 
-Workspace isolation checks, per-document access rules (ACLs), an audit
-log of who read what, and automated tests that prove a user never receives
-another workspace's documents.
+Workspace isolation is now enforced in the database query itself, not
+just in the application code: every read (search, document fetch,
+collection list, job status, budgets) filters on the caller's
+workspace in D1, and every document read also checks the document's
+allow-list in the same query. Documents have per-document allow-lists
+(see section 7 above): by default only the uploader can read a
+document, and the workspace owner can share it with the whole
+workspace or with specific users, and revoke that sharing. Denied
+reads, denied workspace access, allow-list changes, and sign-ins are
+recorded in an audit log the workspace owner can read (see section 8
+above), with every audit write guarded by the daily D1 write budget so
+logging stops at 90,000 writes a day instead of blowing past it.
+Automated tests against a real local database prove a user never
+receives another workspace's chunks or documents: cross-workspace
+search, cross-workspace document fetch, an allow-list-denied fetch, and
+a test that runs the app's own SQL directly against the database with
+no application code in between, to prove the WHERE clause itself
+enforces the isolation. It is live at version 0.3.0.
 
 ### Phase 4: Crawler (planned)
 

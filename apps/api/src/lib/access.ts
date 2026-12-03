@@ -6,6 +6,7 @@
 import type { Env } from "../env";
 import { ApiError, forbidden, notFound, unauthorized } from "./errors";
 import { getWorkspace, isMember, type UserRow, type WorkspaceRow } from "./db";
+import { logAudit } from "./audit";
 
 export const SAMPLE_WORKSPACE_ID = "sample";
 
@@ -26,8 +27,12 @@ export async function requireWorkspaceRead(
 ): Promise<WorkspaceRow> {
   const ws = await loadWorkspaceOr404(env, workspaceId);
   if (workspaceId === SAMPLE_WORKSPACE_ID) return ws;
-  if (!user) throw unauthorized();
+  if (!user) {
+    await logAudit(env, workspaceId, null, "workspace.access_denied", workspaceId, "signed-out read");
+    throw unauthorized();
+  }
   if (!(await isMember(env.DB, workspaceId, user.id))) {
+    await logAudit(env, workspaceId, user.id, "workspace.access_denied", workspaceId, null);
     throw notFound("Workspace not found");
   }
   return ws;

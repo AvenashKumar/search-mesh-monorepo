@@ -10,7 +10,15 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { app } from "./index";
 import type { Env } from "./env";
-import { keywordSearch, runSearch } from "./lib/search";
+import { createSessionValue } from "./lib/auth";
+import { aclExistsSql } from "./lib/acl";
+import {
+  CHUNK_DETAILS_SQL,
+  SEARCH_COUNT_SQL,
+  SEARCH_RESULTS_SQL,
+  keywordSearch,
+  runSearch,
+} from "./lib/search";
 import { recordUsage } from "./lib/budget";
 import {
   contentHashForDocument,
@@ -59,6 +67,20 @@ async function insertWorkspace(database: D1Database, id: string, name: string): 
     .run();
 }
 
+async function insertUser(database: D1Database, id: string, name: string): Promise<void> {
+  await database
+    .prepare("INSERT INTO users (id, provider, provider_user_id, name, email, created_at) VALUES (?, 'google', ?, ?, ?, ?)")
+    .bind(id, `google-${id}`, name, `${id}@example.invalid`, Date.now())
+    .run();
+}
+
+async function insertMembership(database: D1Database, workspaceId: string, userId: string): Promise<void> {
+  await database
+    .prepare("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'member')")
+    .bind(workspaceId, userId)
+    .run();
+}
+
 beforeAll(async () => {
   // Miniflare 5 takes the new workers-config schema; the v4 option shape
   // is converted with the bundled helper.
@@ -85,6 +107,35 @@ beforeAll(async () => {
   };
   await insertDocumentWithChunks(db, "ws-a", "ws-a-col", docA, await contentHashForDocument(docA), null);
   await insertDocumentWithChunks(db, "ws-b", "ws-b-col", docB, await contentHashForDocument(docB), null);
+  // Phase 3 fixtures: three users, memberships, a workspace owned by u-a,
+  // and a private document in ws-a whose allow-list holds only its owner.
+  await insertUser(db, "u-a", "User A");
+  await insertUser(db, "u-b", "User B");
+  await insertUser(db, "u-c", "User C");
+  await insertMembership(db, "ws-a", "u-a");
+  await insertMembership(db, "ws-a", "u-b");
+  await insertMembership(db, "ws-b", "u-c");
+  await db
+    .prepare("INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)")
+    .bind("ws-owned", "Workspace Owned", "u-a", Date.now())
+    .run();
+  await db
+    .prepare("INSERT INTO collections (id, workspace_id, name, created_at) VALUES (?, ?, ?, ?)")
+    .bind("ws-owned-col", "ws-owned", "Owned collection", Date.now())
+    .run();
+  await insertMembership(db, "ws-owned", "u-b");
+  const privateDoc = {
+    title: "Private alpha notes",
+    source: "private.md",
+    chunks: [{ text: "privatealpha secret term only for the owner", ord: 0 }],
+  };
+  await insertDocumentWithChunks(db, "ws-a", "ws-a-col", privateDoc, await contentHashForDocument(privateDoc), "u-a");
+  const ownedDoc = {
+    title: "Owned notes",
+    source: "owned.md",
+    chunks: [{ text: "ownedterm only for the workspace owner", ord: 0 }],
+  };
+  await insertDocumentWithChunks(db, "ws-owned", "ws-owned-col", ownedDoc, await contentHashForDocument(ownedDoc), "u-a");
 }, 120_000);
 
 afterAll(async () => {
@@ -93,6 +144,34 @@ afterAll(async () => {
 
 function fakeEnv(): Env {
   return { DB: db } as unknown as Env;
+}
+
+const TEST_SESSION_SECRET = "test-secret-for-phase3";
+
+function fakeEnvWithSecret(): Env {
+  return { DB: db, SESSION_SECRET: TEST_SESSION_SECRET } as unknown as Env;
+}
+
+async function authedRequest(
+  path: string,
+  userId: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const cookie = await createSessionValue(TEST_SESSION_SECRET, userId);
+  return app.request(
+    `https://search.avenash-kumar.com${path}`,
+    { ...init, headers: { cookie: `sm_session=${cookie}` } },
+    fakeEnvWithSecret(),
+  );
+}
+
+async function documentIdFor(workspaceId: string, title: string): Promise<string> {
+  const row = await db
+    .prepare("SELECT id FROM documents WHERE workspace_id = ? AND title = ?")
+    .bind(workspaceId, title)
+    .first<{ id: string }>();
+  if (!row) throw new Error(`no document titled ${title} in ${workspaceId}`);
+  return row.id;
 }
 
 // Stub Workers AI: every embedding is the same fixed 384-d vector, and the
@@ -374,5 +453,203 @@ describe("workspace isolation (local D1)", () => {
     );
     const sBody = (await short.json()) as { mode: string };
     expect(sBody.mode).toBe("keyword");
+  });
+
+  it("ACL: a private document is searchable by its owner and invisible to another member, not even as a count", async () => {
+    const asOwner = await keywordSearch(fakeEnv(), "ws-a", "privatealpha", 10, 0, {
+      strategy: "keyword",
+      userId: "u-a",
+    });
+    expect(asOwner.total).toBe(1);
+    expect(asOwner.results[0].title).toBe("Private alpha notes");
+
+    const asMember = await keywordSearch(fakeEnv(), "ws-a", "privatealpha", 10, 0, {
+      strategy: "keyword",
+      userId: "u-b",
+    });
+    expect(asMember.total).toBe(0);
+    expect(asMember.results).toEqual([]);
+  });
+
+  it("ACL: cross-workspace document fetch returns 404", async () => {
+    const alphaId = await documentIdFor("ws-a", "Alpha notes");
+    const res = await authedRequest(`/api/workspaces/ws-a/documents/${alphaId}`, "u-c");
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("not_found");
+  });
+
+  it("ACL: an ACL-denied document fetch returns 404, hides the text, and logs a denied read", async () => {
+    const privateId = await documentIdFor("ws-a", "Private alpha notes");
+    const denied = await authedRequest(`/api/workspaces/ws-a/documents/${privateId}`, "u-b");
+    expect(denied.status).toBe(404);
+    const deniedBody = (await denied.json()) as { error: { code: string } };
+    expect(deniedBody.error.code).toBe("not_found");
+
+    const auditRow = await db
+      .prepare(
+        "SELECT id FROM audit_log WHERE workspace_id = ? AND action = 'read.denied' AND target_id = ?",
+      )
+      .bind("ws-a", privateId)
+      .first<{ id: string }>();
+    expect(auditRow).not.toBeNull();
+
+    const allowed = await authedRequest(`/api/workspaces/ws-a/documents/${privateId}`, "u-a");
+    expect(allowed.status).toBe(200);
+    const allowedBody = (await allowed.json()) as {
+      document: { title: string };
+      chunks: { text: string }[];
+    };
+    expect(allowedBody.document.title).toBe("Private alpha notes");
+    expect(allowedBody.chunks[0].text).toContain("privatealpha");
+  });
+
+  it("ACL: the document list shows only documents the caller may read", async () => {
+    const asMember = await authedRequest("/api/workspaces/ws-a/documents", "u-b");
+    expect(asMember.status).toBe(200);
+    const memberBody = (await asMember.json()) as { documents: { title: string }[] };
+    expect(memberBody.documents.map((d) => d.title)).toContain("Alpha notes");
+    expect(memberBody.documents.map((d) => d.title)).not.toContain("Private alpha notes");
+
+    const asOwner = await authedRequest("/api/workspaces/ws-a/documents", "u-a");
+    const ownerBody = (await asOwner.json()) as { documents: { title: string }[] };
+    expect(ownerBody.documents.map((d) => d.title)).toContain("Private alpha notes");
+  });
+
+  it("ACL: the workspace owner can share a document with the whole workspace and revoke it", async () => {
+    const ownedId = await documentIdFor("ws-owned", "Owned notes");
+    const before = await authedRequest(`/api/workspaces/ws-owned/documents/${ownedId}`, "u-b");
+    expect(before.status).toBe(404);
+
+    const aclBefore = await authedRequest(`/api/workspaces/ws-owned/documents/${ownedId}/acl`, "u-a");
+    expect(aclBefore.status).toBe(200);
+    const aclBody = (await aclBefore.json()) as { principals: string[] };
+    expect(aclBody.principals).toContain("user:u-a");
+
+    const nonOwnerPut = await authedRequest(
+      `/api/workspaces/ws-owned/documents/${ownedId}/acl`,
+      "u-b",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principals: ["workspace"] }),
+      },
+    );
+    expect(nonOwnerPut.status).toBe(404);
+
+    const shared = await authedRequest(
+      `/api/workspaces/ws-owned/documents/${ownedId}/acl`,
+      "u-a",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principals: ["workspace"] }),
+      },
+    );
+    expect(shared.status).toBe(200);
+    const sharedBody = (await shared.json()) as { principals: string[] };
+    expect(sharedBody.principals).toContain("workspace");
+    expect(sharedBody.principals).toContain("user:u-a");
+
+    const asMember = await authedRequest(`/api/workspaces/ws-owned/documents/${ownedId}`, "u-b");
+    expect(asMember.status).toBe(200);
+
+    const revoked = await authedRequest(
+      `/api/workspaces/ws-owned/documents/${ownedId}/acl`,
+      "u-a",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principals: [] }),
+      },
+    );
+    expect(revoked.status).toBe(200);
+    const revokedBody = (await revoked.json()) as { principals: string[] };
+    expect(revokedBody.principals).toEqual(["user:u-a"]);
+    const afterRevoke = await authedRequest(`/api/workspaces/ws-owned/documents/${ownedId}`, "u-b");
+    expect(afterRevoke.status).toBe(404);
+  });
+
+  it("audit: the workspace owner can read the audit log and a member cannot", async () => {
+    const asOwner = await authedRequest("/api/workspaces/ws-owned/audit", "u-a");
+    expect(asOwner.status).toBe(200);
+    const body = (await asOwner.json()) as {
+      audit: { action: string; target_id: string | null }[];
+    };
+    const actions = body.audit.map((e) => e.action);
+    expect(actions).toContain("acl.change");
+    expect(actions).toContain("read.denied");
+
+    const asMember = await authedRequest("/api/workspaces/ws-owned/audit", "u-b");
+    expect(asMember.status).toBe(404);
+  });
+
+  it("direct D1: the WHERE clause itself enforces isolation with the application layer bypassed", async () => {
+    // No route, no access helper, no application filter: the SQL text the
+    // app uses, executed directly against D1 with attacker-chosen
+    // parameters. A wrong workspace or a wrong principal must return
+    // nothing, and the correct pair must return the row.
+    const privateId = await documentIdFor("ws-a", "Private alpha notes");
+    const fts = '"privatealpha"';
+
+    const wrongWorkspace = await db
+      .prepare(SEARCH_RESULTS_SQL)
+      .bind(fts, "ws-b", "user:u-a", 10, 0)
+      .all();
+    expect(wrongWorkspace.results ?? []).toHaveLength(0);
+
+    const wrongPrincipal = await db
+      .prepare(SEARCH_RESULTS_SQL)
+      .bind(fts, "ws-a", "user:u-b", 10, 0)
+      .all();
+    expect(wrongPrincipal.results ?? []).toHaveLength(0);
+
+    const wrongWorkspaceCount = await db
+      .prepare(SEARCH_COUNT_SQL)
+      .bind(fts, "ws-b", "user:u-a")
+      .first<{ total: number }>();
+    expect(wrongWorkspaceCount?.total).toBe(0);
+    const wrongPrincipalCount = await db
+      .prepare(SEARCH_COUNT_SQL)
+      .bind(fts, "ws-a", "user:u-b")
+      .first<{ total: number }>();
+    expect(wrongPrincipalCount?.total).toBe(0);
+
+    const rightPair = await db
+      .prepare(SEARCH_RESULTS_SQL)
+      .bind(fts, "ws-a", "user:u-a", 10, 0)
+      .all<{ chunk_id: string }>();
+    expect(rightPair.results ?? []).toHaveLength(1);
+
+    // The document-fetch query shape, direct: wrong principal, no row.
+    const docSql = `SELECT d.id FROM documents d WHERE d.id = ? AND d.workspace_id = ? AND ${aclExistsSql("d")}`;
+    const deniedDoc = await db
+      .prepare(docSql)
+      .bind(privateId, "ws-a", "user:u-b")
+      .first<{ id: string }>();
+    expect(deniedDoc).toBeNull();
+    const allowedDoc = await db
+      .prepare(docSql)
+      .bind(privateId, "ws-a", "user:u-a")
+      .first<{ id: string }>();
+    expect(allowedDoc?.id).toBe(privateId);
+
+    // The chunk re-read query shape, direct: a chunk id from ws-a asked
+    // for under ws-b returns nothing.
+    const chunkRows = await db
+      .prepare("SELECT id FROM chunks WHERE document_id = ?")
+      .bind(privateId)
+      .all<{ id: string }>();
+    const chunkId = (chunkRows.results ?? [])[0].id;
+    const foreign = await db
+      .prepare(`${CHUNK_DETAILS_SQL}(?)`)
+      .bind("ws-b", "user:u-a", chunkId)
+      .all();
+    expect(foreign.results ?? []).toHaveLength(0);
+    const own = await db
+      .prepare(`${CHUNK_DETAILS_SQL}(?)`)
+      .bind("ws-a", "user:u-a", chunkId)
+      .all();
+    expect(own.results ?? []).toHaveLength(1);
   });
 });

@@ -7,7 +7,8 @@ import type { Env } from "../env";
 import { badRequest } from "../lib/errors";
 import { getSessionUser } from "../lib/auth";
 import { requireWorkspaceRead, requireWorkspaceWrite } from "../lib/access";
-import { insertAudit, newId, nowMs, type CollectionRow } from "../lib/db";
+import { newId, nowMs, type CollectionRow } from "../lib/db";
+import { logAudit } from "../lib/audit";
 
 const collections = new Hono<{ Bindings: Env }>();
 
@@ -38,7 +39,7 @@ collections.post("/api/workspaces/:id/collections", async (c) => {
   )
     .bind(row.id, row.workspace_id, row.name, row.created_at)
     .run();
-  await insertAudit(c.env.DB, workspaceId, user?.id ?? null, "collection.create", row.id, row.name);
+  await logAudit(c.env, workspaceId, user?.id ?? null, "collection.create", row.id, row.name);
   return c.json({ collection: publicCollection(row) }, 201);
 });
 

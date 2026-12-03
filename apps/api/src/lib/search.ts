@@ -9,7 +9,8 @@
 
 import type { Env } from "../env";
 import { ApiError } from "./errors";
-import { insertAudit } from "./db";
+import { aclExistsSql, aclPrincipalFor } from "./acl";
+import { logAudit } from "./audit";
 import { checkBudget, getBudgetStatus, recordUsage } from "./budget";
 import { SAMPLE_WORKSPACE_ID } from "./access";
 import {
@@ -26,22 +27,25 @@ export const SEARCH_RESULTS_SQL = `SELECT c.id AS chunk_id, c.document_id, c.col
 FROM chunks_fts
 JOIN chunks c ON c.rowid = chunks_fts.rowid
 JOIN documents d ON d.id = c.document_id
-WHERE chunks_fts MATCH ? AND c.workspace_id = ?
+WHERE chunks_fts MATCH ? AND c.workspace_id = ? AND ${aclExistsSql("c")}
 ORDER BY bm25(chunks_fts)
 LIMIT ? OFFSET ?`;
 
 export const SEARCH_COUNT_SQL = `SELECT COUNT(*) AS total
 FROM chunks_fts
 JOIN chunks c ON c.rowid = chunks_fts.rowid
-WHERE chunks_fts MATCH ? AND c.workspace_id = ?`;
+WHERE chunks_fts MATCH ? AND c.workspace_id = ? AND ${aclExistsSql("c")}`;
 
 // Chunk text re-read for fused and semantic results. The workspace filter
 // here is the second isolation check: a Vectorize match whose id is stale
 // or whose metadata is wrong can never return another workspace's text.
+// The ACL check in the same query is the third: a vector match for a
+// document the caller may not read is dropped here, before any text
+// leaves the Worker.
 export const CHUNK_DETAILS_SQL = `SELECT c.id AS chunk_id, c.document_id, c.collection_id, c.text, d.title
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
-WHERE c.workspace_id = ? AND c.id IN `;
+WHERE c.workspace_id = ? AND ${aclExistsSql("c")} AND c.id IN `;
 
 export interface SearchResultItem {
   chunk_id: string;
@@ -251,17 +255,18 @@ export function fuseRrf(
 async function runKeywordQuery(
   env: Env,
   workspaceId: string,
+  aclPrincipal: string,
   ftsQuery: string,
   limit: number,
   offset: number,
 ): Promise<{ rows: SearchRow[]; total: number; keywordMs: number }> {
   const started = Date.now();
   const countRow = await env.DB.prepare(SEARCH_COUNT_SQL)
-    .bind(ftsQuery, workspaceId)
+    .bind(ftsQuery, workspaceId, aclPrincipal)
     .first<{ total: number }>();
   const total = countRow?.total ?? 0;
   const rowsResult = await env.DB.prepare(SEARCH_RESULTS_SQL)
-    .bind(ftsQuery, workspaceId, limit, offset)
+    .bind(ftsQuery, workspaceId, aclPrincipal, limit, offset)
     .all<SearchRow>();
   return { rows: rowsResult.results ?? [], total, keywordMs: Date.now() - started };
 }
@@ -269,6 +274,7 @@ async function runKeywordQuery(
 async function fetchChunkDetails(
   env: Env,
   workspaceId: string,
+  aclPrincipal: string,
   chunkIds: string[],
 ): Promise<{ details: Map<string, ChunkDetail>; aclMs: number }> {
   const started = Date.now();
@@ -277,7 +283,7 @@ async function fetchChunkDetails(
   if (unique.length === 0) return { details, aclMs: 0 };
   const placeholders = unique.map(() => "?").join(", ");
   const result = await env.DB.prepare(`${CHUNK_DETAILS_SQL}(${placeholders})`)
-    .bind(workspaceId, ...unique)
+    .bind(workspaceId, aclPrincipal, ...unique)
     .all<ChunkDetail>();
   for (const row of result.results ?? []) details.set(row.chunk_id, row);
   return { details, aclMs: Date.now() - started };
@@ -348,12 +354,12 @@ export async function keywordSearch(
       `Daily d1_reads budget exhausted, try again after ${status.reset_at}`,
     );
   }
-  const { rows, total, keywordMs } = await runKeywordQuery(env, workspaceId, ftsQuery, limit, offset);
+  const { rows, total, keywordMs } = await runKeywordQuery(env, workspaceId, aclPrincipalFor(opts.userId), ftsQuery, limit, offset);
   // Rows read is an estimate from what D1 actually returned: one count row
   // plus one row per result. D1 does not report rows scanned.
   await recordUsage(env, workspaceId, "d1_reads", rows.length + 1);
   if (workspaceId !== SAMPLE_WORKSPACE_ID && opts.userId) {
-    await insertAudit(env.DB, workspaceId, opts.userId, "search", null, query.slice(0, 200));
+    await logAudit(env, workspaceId, opts.userId, "search", null, query.slice(0, 200));
   }
   const after = await getBudgetStatus(env, workspaceId, "d1_reads");
   return {
@@ -446,6 +452,7 @@ export async function runSearch(
 ): Promise<SearchOutcome> {
   const started = Date.now();
   const requestedStrategy = opts.strategy;
+  const aclPrincipal = aclPrincipalFor(opts.userId);
   const ftsQuery = buildFtsQuery(query);
   const readBudget = await getBudgetStatus(env, workspaceId, "d1_reads");
   const budget = {
@@ -580,7 +587,7 @@ export async function runSearch(
   let keywordRows: SearchRow[] = [];
   let keywordMs = 0;
   if (effective === "hybrid") {
-    const kw = await runKeywordQuery(env, workspaceId, ftsQuery, FUSION_TOP_K, 0);
+    const kw = await runKeywordQuery(env, workspaceId, aclPrincipal, ftsQuery, FUSION_TOP_K, 0);
     keywordRows = kw.rows;
     keywordMs = kw.keywordMs;
   }
@@ -613,6 +620,7 @@ export async function runSearch(
     const { details: rerankDetails } = await fetchChunkDetails(
       env,
       workspaceId,
+      aclPrincipal,
       candidates.map((c) => c.chunk_id),
     );
     const contexts: string[] = [];
@@ -656,21 +664,28 @@ export async function runSearch(
     }
   }
 
-  const page = ordered.slice(offset, offset + limit);
+  // ACL re-check, in D1: fetch details for every fused candidate and keep
+  // only the ones the caller may read. This is what keeps the total honest:
+  // a query that matches only documents the caller cannot read reports
+  // total 0, not a count of hidden documents. A stale vector id, or a
+  // vector from another workspace, is dropped here too.
   const { details, aclMs } = await fetchChunkDetails(
     env,
     workspaceId,
-    page.map((p) => p.chunk_id),
+    aclPrincipal,
+    ordered.map((o) => o.chunk_id),
   );
+  const readable = ordered.filter((o) => details.has(o.chunk_id));
   const fuseMs = Date.now() - fuseStarted;
+  const page = readable.slice(offset, offset + limit);
 
   const bm25ById = new Map(keywordRows.map((row, i) => [row.chunk_id, row.bm25]));
   const keywordRankById = new Map(keywordRows.map((row, i) => [row.chunk_id, i + 1]));
   const results: SearchResultItem[] = [];
-  let rowsRead = keywordRows.length + page.length + 1;
+  let rowsRead = keywordRows.length + readable.length + 1;
   for (const entry of page) {
     const detail = details.get(entry.chunk_id);
-    if (!detail) continue; // Stale vector id, or another workspace's chunk: dropped.
+    if (!detail) continue;
     results.push({
       chunk_id: detail.chunk_id,
       document_id: detail.document_id,
@@ -686,10 +701,10 @@ export async function runSearch(
   }
   await recordUsage(env, workspaceId, "d1_reads", rowsRead);
   if (workspaceId !== SAMPLE_WORKSPACE_ID && opts.userId) {
-    await insertAudit(env.DB, workspaceId, opts.userId, "search", null, query.slice(0, 200));
+    await logAudit(env, workspaceId, opts.userId, "search", null, query.slice(0, 200));
   }
   const after = await getBudgetStatus(env, workspaceId, "d1_reads");
-  const total = effective === "hybrid" ? ordered.length : semanticMatches.length;
+  const total = readable.length;
   return {
     query,
     mode: effective,

@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  CHUNK_DETAILS_SQL,
   SEARCH_COUNT_SQL,
   SEARCH_RESULTS_SQL,
   buildFtsQuery,
@@ -69,5 +70,12 @@ describe("workspace isolation in the search SQL", () => {
       expect(sql).toContain("MATCH ?");
     }
     expect(SEARCH_RESULTS_SQL).toContain("ORDER BY bm25(chunks_fts)");
+  });
+
+  it("checks the document ACL in the database query itself", () => {
+    for (const sql of [SEARCH_RESULTS_SQL, SEARCH_COUNT_SQL, CHUNK_DETAILS_SQL]) {
+      expect(sql).toContain("document_acls");
+      expect(sql).toContain("a.principal IN (?, 'workspace')");
+    }
   });
 });

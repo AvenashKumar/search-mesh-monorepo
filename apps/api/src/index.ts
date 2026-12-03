@@ -17,6 +17,8 @@ import ingestRoutes from "./routes/ingest";
 import jobsRoutes from "./routes/jobs";
 import searchRoutes from "./routes/search";
 import budgetsRoutes from "./routes/budgets";
+import documentsRoutes from "./routes/documents";
+import auditRoutes from "./routes/audit";
 
 export { BudgetCounter } from "./do/BudgetCounter";
 export { McpSession } from "./do/McpSession";
@@ -76,6 +78,8 @@ app.route("/", ingestRoutes);
 app.route("/", jobsRoutes);
 app.route("/", searchRoutes);
 app.route("/", budgetsRoutes);
+app.route("/", documentsRoutes);
+app.route("/", auditRoutes);
 
 // Static app fallback: anything that is not /health or /api/* is served
 // from the assets binding. Unknown /api/* paths stay JSON 404s.
