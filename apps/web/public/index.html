@@ -155,15 +155,15 @@
           <div class="type-grid">
             <button type="button" class="type-card" data-type="upload"><strong>Upload files</strong><span>Plain text and Markdown, parsed on your device.</span></button>
             <button type="button" class="type-card" data-type="paste"><strong>Paste text</strong><span>Paste text and index it as one document.</span></button>
-            <button type="button" class="type-card" data-type="website"><strong>Website</strong><span class="phase-tag">Phase 4</span><span>Crawl a site. Arrives in phase 4.</span></button>
-            <button type="button" class="type-card" data-type="github"><strong>GitHub repo</strong><span class="phase-tag">Phase 4</span><span>Index a repository. Arrives in phase 4.</span></button>
-            <button type="button" class="type-card" data-type="rest"><strong>REST API</strong><span class="phase-tag">Phase 4</span><span>Pull documents from an API. Arrives in phase 4.</span></button>
+            <button type="button" class="type-card" data-type="website"><strong>Website</strong><span>Crawl a site and index its pages.</span></button>
+            <button type="button" class="type-card" data-type="github"><strong>GitHub repo</strong><span class="phase-tag">Planned</span><span>Index a repository. Planned for a later phase.</span></button>
+            <button type="button" class="type-card" data-type="rest"><strong>REST API</strong><span class="phase-tag">Planned</span><span>Pull documents from an API. Planned for a later phase.</span></button>
             <button type="button" class="type-card" disabled><strong>PostgreSQL</strong><span>Coming soon</span></button>
             <button type="button" class="type-card" disabled><strong>Google Drive</strong><span>Coming soon</span></button>
             <button type="button" class="type-card" disabled><strong>Slack</strong><span>Coming soon</span></button>
             <button type="button" class="type-card" disabled><strong>Notion</strong><span>Coming soon</span></button>
           </div>
-          <p class="muted" id="type-note">Pick a type to continue. Website, GitHub, and REST API are phase 4 stubs: you can select them to see what is planned, but they cannot index yet.</p>
+          <p class="muted" id="type-note">Pick a type to continue. GitHub and REST API are planned for a later phase: you can select them to see what is planned, but they cannot index yet.</p>
         </div>
 
         <div class="wizard-panel" id="wizard-step-2" hidden>
@@ -187,6 +187,34 @@
             <textarea id="paste-text" rows="8" placeholder="Paste text here..."></textarea>
             <p class="mono" id="paste-chunks">0 chunks</p>
           </div>
+          <div id="crawl-config" hidden>
+            <label class="field-label" for="crawl-url">Starting URL</label>
+            <input id="crawl-url" type="url" placeholder="https://example.com/docs/" inputmode="url">
+            <p class="muted small">The crawler stays on this site: it only follows links to the same origin (same scheme, host, and port).</p>
+            <div class="row wrap">
+              <div>
+                <label class="field-label" for="crawl-max-pages">Max pages</label>
+                <input id="crawl-max-pages" type="number" min="1" max="1000" value="100" style="width: 7em">
+              </div>
+              <div>
+                <label class="field-label" for="crawl-max-depth">Max depth</label>
+                <input id="crawl-max-depth" type="number" min="0" max="3" value="2" style="width: 7em">
+              </div>
+            </div>
+            <p class="muted small">Depth 0 crawls only the starting page. Depth 1 also follows its links, depth 2 follows those links too, and so on up to 3.</p>
+            <label class="field-label" for="crawl-include">Include patterns (optional, one per line)</label>
+            <textarea id="crawl-include" rows="2" placeholder="/docs/&#10;/blog/"></textarea>
+            <label class="field-label" for="crawl-exclude">Exclude patterns (optional, one per line)</label>
+            <textarea id="crawl-exclude" rows="2" placeholder="/archive/&#10;?print=1"></textarea>
+            <p class="muted small">A page is crawled only if its path contains an include pattern (when any are set) and contains no exclude pattern.</p>
+            <label class="check"><input type="checkbox" id="crawl-robots" checked> Respect robots.txt</label>
+            <label class="field-label" for="crawl-recrawl">Re-crawl</label>
+            <select id="crawl-recrawl">
+              <option value="never" selected>Never (one crawl)</option>
+              <option value="daily">Daily, around 2:00 AM UTC</option>
+            </select>
+            <p class="mono" id="crawl-budget">Enter a starting URL to see the budget estimate.</p>
+          </div>
           <div id="stub-config" hidden>
             <p class="muted" id="stub-config-text"></p>
           </div>
@@ -195,8 +223,9 @@
         <div class="wizard-panel" id="wizard-step-3" hidden>
           <h2>Access</h2>
           <p id="access-text">Uploads are parsed and chunked in your browser. Only the resulting chunk text is sent to the API, in batches of at most 200 chunks or 1 MB. Nothing is read from your device beyond the files you choose.</p>
+          <p id="crawl-access-text" hidden>The crawler fetches public pages from the Cloudflare Worker, not from your browser, and indexes them into your workspace only. It stays on the starting site, skips pages your robots.txt disallows (when that box is ticked), and never sends your credentials anywhere.</p>
           <p class="muted">Documents are indexed into your workspace only. Other workspaces can never see them, and a search that matches only documents you cannot read returns an empty list, not a count.</p>
-          <label class="check"><input type="checkbox" id="access-confirm"> I understand only chunk text leaves my device.</label>
+          <label class="check"><input type="checkbox" id="access-confirm"> <span id="access-confirm-label">I understand only chunk text leaves my device.</span></label>
         </div>
 
         <div class="wizard-panel" id="wizard-step-4" hidden>
@@ -241,6 +270,10 @@
       <button class="btn" id="jobs-refresh" type="button">Refresh</button>
       <a class="btn" href="#/sources">Add a source</a>
     </div>
+    <h2>Website crawls</h2>
+    <ul class="list" id="crawls-list"></ul>
+    <p class="muted" id="crawls-empty">No crawls yet. Add a Website source to crawl a site.</p>
+    <h2>Upload and paste jobs</h2>
     <ul class="list" id="jobs-list"></ul>
     <p class="muted" id="jobs-empty">No jobs yet. Index a source to see its timeline here.</p>
   </section>

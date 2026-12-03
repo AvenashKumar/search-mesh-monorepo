@@ -593,9 +593,8 @@
   /* ---------- wizard ---------- */
 
   var STUB_TYPES = {
-    website: 'Website crawl arrives in phase 4: scope (this page only, sitemap, follow links), max pages with a live budget estimate, depth, include and exclude patterns, respect robots.txt, and a re-crawl schedule.',
-    github: 'GitHub repo indexing arrives in phase 4: pick a repository and branch, and files are parsed in the browser the same way uploads are.',
-    rest: 'REST API sources arrive in phase 4: point SearchMesh at an API that returns documents, and it pulls them on a schedule.'
+    github: 'GitHub repo indexing is planned for a later phase: pick a repository and branch, and files are parsed in the browser the same way uploads are.',
+    rest: 'REST API sources are planned for a later phase: point SearchMesh at an API that returns documents, and it pulls them on a schedule.'
   };
   function wizardSetStep(step) {
     state.wizard.step = step;
@@ -616,12 +615,46 @@
     if (step === 2) $('wizard-next').disabled = !wizardHasContent();
     if (step === 3) $('wizard-next').disabled = !$('access-confirm').checked;
     if (step === 4) renderReview();
+    // Step 3 wording differs for crawls: the Worker fetches pages, not
+    // the visitor's browser.
+    var isCrawl = state.wizard.type === 'website';
+    $('access-text').hidden = isCrawl;
+    $('crawl-access-text').hidden = !isCrawl;
+    $('access-confirm-label').textContent = isCrawl
+      ? 'I understand the crawler will fetch public pages from this site.'
+      : 'I understand only chunk text leaves my device.';
   }
   function wizardHasContent() {
     if (state.wizard.type === 'upload') return state.wizard.files.length > 0;
     if (state.wizard.type === 'paste') return $('paste-text').value.trim().length > 0;
+    if (state.wizard.type === 'website') return crawlSeedUrl() !== null;
     if (STUB_TYPES[state.wizard.type]) return true;
     return false;
+  }
+  /* The starting URL, normalized, or null when it is not a valid http(s) URL. */
+  function crawlSeedUrl() {
+    var raw = $('crawl-url').value.trim();
+    if (!raw) return null;
+    try {
+      var u = new URL(raw);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return u.toString();
+    } catch (e) { return null; }
+  }
+  /* Split a textarea of one pattern per line into a trimmed, non-empty list. */
+  function crawlPatterns(id) {
+    return $(id).value.split(/\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });
+  }
+  /* Live budget estimate for the crawl form: about 3 chunks per page, so
+   * about 3 neurons per page, 2 D1 rows per chunk plus 1 row per page for
+   * the document and 1 for the frontier, and 3 queue ops per page. */
+  function crawlBudgetEstimate() {
+    var maxPages = Math.max(1, Math.min(1000, parseInt($('crawl-max-pages').value, 10) || 100));
+    var chunks = maxPages * 3;
+    var rows = chunks * 2 + maxPages * 2;
+    var ops = maxPages * 3;
+    $('crawl-budget').textContent = 'Up to ' + fmt(maxPages) + ' pages: about ' + fmt(chunks) + ' chunks (' + fmt(chunks) + ' neurons, ' + fmt(chunks) + ' of 13,020 vectors), about ' + fmt(rows) + ' D1 rows of 100,000/day, and about ' + fmt(ops) + ' queue ops of 10,000/day. Unchanged pages are skipped, so a re-crawl costs far less.';
+    return { maxPages: maxPages, chunks: chunks, rows: rows, ops: ops };
   }
   function renderWizardCollections() {
     var sel = $('wizard-collection');
@@ -652,6 +685,15 @@
     return docs;
   }
   function updateBudgetSide() {
+    if (state.wizard.type === 'website') {
+      var est = crawlBudgetEstimate();
+      var pct = Math.min(100, Math.round((est.chunks / VECTOR_LIMIT) * 100));
+      $('budget-vec-bar').style.width = pct + '%';
+      $('budget-vec-text').textContent = 'New: up to ' + fmt(est.chunks) + ' of ' + fmt(VECTOR_LIMIT) + ' vectors. Used: not reported by the API yet.';
+      $('budget-neurons').textContent = 'About 1 neuron per chunk to embed (bge-small-en-v1.5). New: up to ' + fmt(est.chunks) + ' chunk(s), about ' + fmt(est.chunks) + ' neurons.';
+      $('budget-writes').textContent = 'About ' + fmt(est.rows) + ' rows estimated for up to ' + fmt(est.maxPages) + ' pages (2 rows per chunk, plus 1 document row and 1 frontier row per page). Unchanged pages are skipped on re-crawl.';
+      return { docs: [], totalChunks: est.chunks };
+    }
     var docs = wizardDocuments();
     var totalChunks = docs.reduce(function (n, d) { return n + d.chunks.length; }, 0);
     var pct = Math.min(100, Math.round((totalChunks / VECTOR_LIMIT) * 100));
@@ -703,11 +745,22 @@
     });
   }
   function renderReview() {
+    var sel = $('wizard-collection');
+    $('review-type').textContent = state.wizard.type || '-';
+    $('review-collection').textContent = sel.options.length && sel.value ? sel.options[sel.selectedIndex].textContent : 'Default collection';
+    if (state.wizard.type === 'website') {
+      var est = crawlBudgetEstimate();
+      var depth = Math.max(0, Math.min(3, parseInt($('crawl-max-depth').value, 10) || 2));
+      $('review-docs').textContent = crawlSeedUrl() || '(no URL)';
+      $('review-chunks').textContent = 'Up to ' + fmt(est.maxPages) + ' pages, depth ' + depth + ', about ' + fmt(est.chunks) + ' chunks';
+      $('review-requests').textContent = '1 crawl, about ' + fmt(est.ops) + ' queue ops, about ' + fmt(est.rows) + ' D1 rows';
+      $('signin-needed').hidden = state.authenticated;
+      $('wizard-index').disabled = !state.authenticated || !crawlSeedUrl();
+      $('wizard-index').textContent = state.authenticated ? 'Start crawl' : 'Sign in to crawl';
+      return;
+    }
     var info = updateBudgetSide();
     var calls = splitIntoIngestCalls(info.docs);
-    $('review-type').textContent = state.wizard.type || '-';
-    var sel = $('wizard-collection');
-    $('review-collection').textContent = sel.options.length && sel.value ? sel.options[sel.selectedIndex].textContent : 'Default collection';
     $('review-docs').textContent = String(info.docs.length);
     $('review-chunks').textContent = fmt(info.totalChunks);
     $('review-requests').textContent = String(calls.length) + ' (at most 200 chunks or 1 MB each)';
@@ -716,6 +769,7 @@
     $('wizard-index').textContent = state.authenticated ? 'Index now' : 'Sign in to index';
   }
   function runIndex() {
+    if (state.wizard.type === 'website') { startCrawl(); return; }
     var docs = wizardDocuments();
     var calls = splitIntoIngestCalls(docs);
     var collectionId = $('wizard-collection').value || '';
@@ -745,6 +799,86 @@
     });
   }
 
+  /* ---------- website crawls ---------- */
+
+  function startCrawl() {
+    var collectionId = $('wizard-collection').value || '';
+    var resultBox = $('index-result');
+    var seedUrl = crawlSeedUrl();
+    var depth = Math.max(0, Math.min(3, parseInt($('crawl-max-depth').value, 10) || 2));
+    var maxPages = Math.max(1, Math.min(1000, parseInt($('crawl-max-pages').value, 10) || 100));
+    var recrawl = $('crawl-recrawl').value;
+    resultBox.hidden = false;
+    resultBox.innerHTML = '<p>Starting crawl of ' + esc(seedUrl) + '...</p>';
+    apiFetch('/workspaces/' + encodeURIComponent(state.workspaceId) + '/crawl', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        collection_id: collectionId,
+        seed_url: seedUrl,
+        max_depth: depth,
+        max_pages: maxPages,
+        include_patterns: crawlPatterns('crawl-include'),
+        exclude_patterns: crawlPatterns('crawl-exclude'),
+        respect_robots: $('crawl-robots').checked,
+        re_crawl_cron: recrawl === 'daily' ? '0 2 * * *' : null
+      })
+    }).then(function (body) {
+      resultBox.innerHTML = '<p><strong>Crawl started.</strong> Pages are fetched a few at a time and indexed as they arrive.</p>' +
+        '<p class="mono small">Crawl ' + esc(body.crawl ? body.crawl.id : '') + ' - ' + esc(seedUrl) + '</p>' +
+        '<p><a href="#/jobs">View crawls</a></p>';
+    }).catch(function (err) {
+      resultBox.innerHTML = '<p><strong>Crawl failed to start:</strong> ' + esc(err.message) + '</p>' +
+        '<p class="muted">Nothing was indexed. Check the starting URL and try again.</p>';
+    });
+  }
+
+  function renderCrawls() {
+    var list = $('crawls-list');
+    var empty = $('crawls-empty');
+    list.innerHTML = '';
+    return apiGet('/workspaces/' + encodeURIComponent(state.workspaceId) + '/crawl')
+      .then(function (body) {
+        var crawls = body.crawls || [];
+        empty.hidden = crawls.length > 0;
+        if (!crawls.length) { empty.textContent = 'No crawls yet. Add a Website source to crawl a site.'; return; }
+        crawls.forEach(function (c) {
+          var counts = c.counts || {};
+          var li = document.createElement('li');
+          var statusCls = c.status === 'done' ? 'ok' : c.status === 'failed' ? 'near' : 'watch';
+          var canPause = c.status === 'running';
+          var canResume = c.status === 'paused';
+          li.innerHTML =
+            '<div class="row"><strong class="mono">' + esc(c.seed_url) + '</strong>' +
+            '<span class="status-chip ' + statusCls + '">' + esc(c.status) + '</span></div>' +
+            '<p class="mono small">Discovered ' + fmt(counts.discovered || 0) + ' - Fetched ' + fmt(counts.fetched || 0) + ' - Indexed ' + fmt(counts.indexed || 0) + ' - Skipped ' + fmt(counts.skipped || 0) + ' - Failed ' + fmt(counts.failed || 0) + '</p>' +
+            '<p class="muted small">Depth ' + (c.max_depth != null ? c.max_depth : '-') + ', up to ' + fmt(c.max_pages || 0) + ' pages, robots ' + (c.respect_robots ? 'respected' : 'ignored') + (c.re_crawl_cron ? ', re-crawls daily' : '') + '</p>' +
+            (canPause ? '<p><button class="btn" type="button" data-pause-crawl="' + esc(c.id) + '">Pause</button></p>' : '') +
+            (canResume ? '<p><button class="btn" type="button" data-resume-crawl="' + esc(c.id) + '">Resume</button></p>' : '');
+          list.appendChild(li);
+        });
+        list.querySelectorAll('[data-pause-crawl]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-pause-crawl');
+            apiFetch('/workspaces/' + encodeURIComponent(state.workspaceId) + '/crawl/' + encodeURIComponent(id) + '/pause', { method: 'POST' })
+              .then(function () { renderCrawls(); })
+              .catch(function (err) { showBanner('Pause failed: ' + err.message, true); });
+          });
+        });
+        list.querySelectorAll('[data-resume-crawl]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-resume-crawl');
+            apiFetch('/workspaces/' + encodeURIComponent(state.workspaceId) + '/crawl/' + encodeURIComponent(id) + '/resume', { method: 'POST' })
+              .then(function () { renderCrawls(); })
+              .catch(function (err) { showBanner('Resume failed: ' + err.message, true); });
+          });
+        });
+      }).catch(function () {
+        empty.hidden = false;
+        empty.textContent = 'Crawls could not be loaded. The API Worker may not be deployed yet.';
+      });
+  }
+
   /* ---------- jobs ---------- */
 
   var JOB_STEPS = ['Parsed in browser', 'Chunked', 'Embedded', 'Indexed'];
@@ -757,6 +891,7 @@
     return ['done', 'done', 'pending', 'pending'];
   }
   function renderJobs() {
+    renderCrawls();
     var list = $('jobs-list');
     var empty = $('jobs-empty');
     var n = neuronBudget();
@@ -981,11 +1116,15 @@
         var stub = STUB_TYPES[state.wizard.type];
         $('type-note').textContent = stub || (state.wizard.type === 'upload'
           ? 'Upload .txt or .md files. They are parsed and chunked in your browser.'
-          : 'Paste text and index it as one document.');
+          : state.wizard.type === 'website'
+            ? 'Crawl a website. The Worker fetches its pages and indexes them into your workspace.'
+            : 'Paste text and index it as one document.');
         $('upload-config').hidden = state.wizard.type !== 'upload';
         $('paste-config').hidden = state.wizard.type !== 'paste';
+        $('crawl-config').hidden = state.wizard.type !== 'website';
         $('stub-config').hidden = !stub;
         if (stub) $('stub-config-text').textContent = stub;
+        if (state.wizard.type === 'website') crawlBudgetEstimate();
         wizardSetStep(1);
         $('wizard-next').disabled = !!stub;
       });
@@ -1012,6 +1151,14 @@
       $('paste-chunks').textContent = fmt(n) + ' chunks';
       updateBudgetSide();
       if (state.wizard.step === 2) $('wizard-next').disabled = !wizardHasContent();
+    });
+    $('crawl-url').addEventListener('input', function () {
+      crawlBudgetEstimate();
+      if (state.wizard.step === 2) $('wizard-next').disabled = !wizardHasContent();
+    });
+    $('crawl-max-pages').addEventListener('input', function () {
+      crawlBudgetEstimate();
+      updateBudgetSide();
     });
 
     // Drop zone
@@ -1083,6 +1230,9 @@
     wizardSetStep: wizardSetStep,
     renderMeters: renderMeters,
     renderJobs: renderJobs,
+    renderCrawls: renderCrawls,
+    crawlSeedUrl: crawlSeedUrl,
+    crawlBudgetEstimate: crawlBudgetEstimate,
     MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,
     MAX_CHUNKS_PER_REQUEST: MAX_CHUNKS_PER_REQUEST
   };

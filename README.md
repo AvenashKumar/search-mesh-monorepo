@@ -135,6 +135,25 @@ not on the server, because the Worker has a 10 ms CPU limit per request
 and parsing files on the server would blow past it. Each chunk is stored
 in D1 with its text, and its embedding is stored in Vectorize.
 
+### 10. Crawling a website
+
+A crawler is a program that fetches pages from a website and indexes
+them, the way a search engine does. You give it a starting URL and it
+follows the links on that page to find more pages, up to a depth limit
+(how many links away from the start it may go) and a page limit (how
+many pages it may fetch in total). A polite crawler reads robots.txt
+first: that is a small file a site owner puts at the root of their site
+to say which paths crawlers may and may not visit, and SearchMesh obeys
+it when you tick the box. It also reads the sitemap, a file listing the
+site's pages, for extra starting points. Crawled pages are chunked and
+indexed exactly like uploaded files, and they land in your workspace
+only, so another workspace can never see them. To keep re-crawls cheap,
+each page's text is fingerprinted with a SHA-256 hash (a short string
+that changes completely if even one character changes); if the
+fingerprint matches the stored one, the page is skipped. Crawling runs
+through a queue, a waiting line of small messages, so fetching pages
+never blocks a search.
+
 ## What is built so far
 
 ### Phase 0: Spikes (measured, not guessed)
@@ -196,12 +215,41 @@ a test that runs the app's own SQL directly against the database with
 no application code in between, to prove the WHERE clause itself
 enforces the isolation. It is live at version 0.3.0.
 
-### Phase 4: Crawler (planned)
+### Phase 4: Website crawler (live)
 
-A website crawler that follows links on one site, respects robots.txt and
-sitemaps, caps depth and page count, and skips pages whose content has not
-changed (by comparing a content hash). Crawling runs through Queues so it
-does not block searches.
+You can now point SearchMesh at a website and have it index the site for
+you. In the Add source wizard, pick Website and enter a starting URL, a
+max depth (0 means only that page, 2 means the page plus two levels of
+links), a max page count (up to 1,000), optional include and exclude
+patterns (matched against the page path), and whether to respect
+robots.txt. You can also ask it to re-crawl daily. Before you start, the
+page shows a live budget estimate: about 3 chunks per page, so about 3
+neurons and 3 vectors per page, about 8 database rows per page, and 3
+queue operations per page.
+
+How it works, step by step. Starting a crawl writes a row in a table
+called crawl_sites and puts the starting URL on a queue (a queue is a
+waiting line of small messages: the Worker puts a message on the line
+and a separate consumer picks it up and does the work, so the crawl
+never blocks a search). The consumer fetches the page with a 10 second
+timeout and a 5 MB cap, and skips it if it is not HTML. It reads the
+site's robots.txt, a file a site owner uses to say which paths crawlers
+may visit, and skips pages the file disallows. It also reads the
+sitemap, a list of the site's pages, for extra starting points. It
+pulls the readable text out of the page with HTMLRewriter, a built-in
+tool that walks through HTML and hands you the text and the links, and
+it only follows links that stay on the same site (same scheme, host, and
+port). Before re-indexing a page it takes a fingerprint of the text, a
+SHA-256 hash, and compares it with the one it stored last time: if the
+text has not changed, the page is skipped, which makes a daily re-crawl
+cheap. Changed pages have their old chunks replaced with fresh ones.
+The Jobs page shows every crawl live, with five counters (discovered,
+fetched, indexed, skipped, failed) and Pause and Resume buttons. A
+paused crawl stops fetching until you resume it. One thing is not wired
+yet: browser rendering, for pages that only appear after JavaScript
+runs, returns a clear 400 error instead of silently pretending to work.
+
+It is live at version 0.4.0.
 
 ### Phase 5: Benchmarks (planned)
 
