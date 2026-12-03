@@ -65,5 +65,10 @@ new_sqlite_classes = ["BudgetCounter", "McpSession"]
 [ai]
 binding = "AI"
 
+# Daily crawl queue refill (phase 4): queue messages expire after 24h on
+# the Free plan, so the scheduled handler re-queues pending frontier rows.
+[triggers]
+crons = ["0 2 * * *"]
+
 [vars]
 ENVIRONMENT = "production"

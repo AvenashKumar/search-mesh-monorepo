@@ -88,6 +88,21 @@ function mockFetch(url) {
   if (u.includes('/api/workspaces/sample/budgets')) return jsonResponse(200, budgetsBody);
   if (u.includes('/api/workspaces/sample/collections')) return jsonResponse(200, { collections: [] });
   if (u.includes('/api/workspaces/sample/jobs')) return jsonResponse(200, { jobs: [] });
+  if (u.includes('/api/workspaces/sample/crawl')) {
+    if (u.includes('/pause')) return jsonResponse(200, { crawl: { id: 'crawl-1', status: 'paused' } });
+    if (u.includes('/resume')) return jsonResponse(200, { crawl: { id: 'crawl-2', status: 'running' } });
+    // One canned body serves both the list GET (body.crawls) and the
+    // start POST (body.crawl): the mock cannot see the method.
+    return jsonResponse(200, {
+      crawl: { id: 'crawl-1', seed_url: 'https://example.com/docs/', status: 'running' },
+      crawls: [
+        { id: 'crawl-1', seed_url: 'https://example.com/docs/', status: 'running', max_depth: 2, max_pages: 100, respect_robots: true, re_crawl_cron: null,
+          counts: { discovered: 12, fetched: 8, indexed: 7, skipped: 1, failed: 0 } },
+        { id: 'crawl-2', seed_url: 'https://example.com/blog/', status: 'paused', max_depth: 1, max_pages: 50, respect_robots: true, re_crawl_cron: '0 2 * * *',
+          counts: { discovered: 5, fetched: 5, indexed: 5, skipped: 0, failed: 0 } },
+      ],
+    });
+  }
   if (u.includes('/api/workspaces/sample/search')) {
     lastSearchUrl = u;
     const parsed = new URL(u, 'http://localhost');
@@ -244,6 +259,61 @@ async function main() {
   check('wizard advances to step 2', !$('wizard-step-2').hidden && $('wizard-step-1').hidden);
   check('drop zone is labelled Parsed on your device', text($('dropzone')).includes('Parsed on your device'));
   check('budget side panel renders', text($('budget-vec-text')).includes('13,020'));
+
+  // 7b. Website crawl: the type card is live, the form shows, the budget
+  // estimate follows max pages, and starting a crawl posts and reports.
+  go('sources');
+  const webCard = doc.querySelector('.type-card[data-type="website"]');
+  click(webCard);
+  check('website type card selects Website', webCard.classList.contains('selected'));
+  check('website card has no Phase tag', !webCard.querySelector('.phase-tag'));
+  check('website shows the crawl form', !$('crawl-config').hidden && $('upload-config').hidden);
+  click($('wizard-next'));
+  check('website wizard advances to step 2', !$('wizard-step-2').hidden);
+  check('website Next is disabled until a URL is entered', $('wizard-next').disabled);
+  $('crawl-url').value = 'not a url';
+  $('crawl-url').dispatchEvent(new window.Event('input', { bubbles: true }));
+  check('website Next stays disabled for a bad URL', $('wizard-next').disabled);
+  $('crawl-url').value = 'https://example.com/docs/';
+  $('crawl-url').dispatchEvent(new window.Event('input', { bubbles: true }));
+  check('website Next enables with a valid URL', !$('wizard-next').disabled);
+  check('crawl budget estimate shows max pages', text($('crawl-budget')).includes('100 pages'), text($('crawl-budget')));
+  check('crawl budget estimate shows queue ops', text($('crawl-budget')).includes('queue ops'));
+  $('crawl-max-pages').value = '10';
+  $('crawl-max-pages').dispatchEvent(new window.Event('input', { bubbles: true }));
+  check('crawl budget estimate follows max pages', text($('crawl-budget')).includes('10 pages'), text($('crawl-budget')));
+  click($('wizard-next'));
+  check('website wizard advances to step 3 with crawl wording', !$('wizard-step-3').hidden && !$('crawl-access-text').hidden && $('access-text').hidden);
+  check('website access checkbox mentions fetching pages', text($('access-confirm-label')).includes('fetch public pages'));
+  $('access-confirm').checked = true;
+  $('access-confirm').dispatchEvent(new window.Event('change', { bubbles: true }));
+  click($('wizard-next'));
+  check('website wizard advances to step 4 review', !$('wizard-step-4').hidden);
+  check('website review shows the seed URL', text($('review-docs')).includes('https://example.com/docs/'));
+  check('website review shows the page cap', text($('review-chunks')).includes('10 pages'));
+  // The mock signs in as a visitor, so the button asks to sign in. Flip the
+  // exposed state to an authenticated user to test the start-crawl path.
+  SM.state.authenticated = true;
+  SM.wizardSetStep(4);
+  check('website index button says Start crawl', text($('wizard-index')) === 'Start crawl', text($('wizard-index')));
+  click($('wizard-index'));
+  await sleep(30);
+  check('starting a crawl reports it started', text($('index-result')).includes('Crawl started'), text($('index-result')));
+
+  // 7c. Crawls list renders counters and pause / resume buttons.
+  await SM.renderCrawls();
+  await sleep(20);
+  const crawlItems = doc.querySelectorAll('#crawls-list li');
+  check('crawls list renders 2 crawls', crawlItems.length === 2, 'got ' + crawlItems.length);
+  check('crawl shows discovered / fetched / indexed / skipped / failed', crawlItems.length > 0
+    && text(crawlItems[0]).includes('Discovered 12')
+    && text(crawlItems[0]).includes('Fetched 8')
+    && text(crawlItems[0]).includes('Indexed 7')
+    && text(crawlItems[0]).includes('Skipped 1')
+    && text(crawlItems[0]).includes('Failed 0'), text(crawlItems[0]));
+  check('running crawl offers Pause', crawlItems.length > 0 && !!crawlItems[0].querySelector('[data-pause-crawl]'));
+  check('paused crawl offers Resume', crawlItems.length > 1 && !!crawlItems[1].querySelector('[data-resume-crawl]'));
+  check('paused crawl notes its daily re-crawl', crawlItems.length > 1 && text(crawlItems[1]).includes('re-crawls daily'));
 
   // 8. Usage meters render from the budgets endpoint
   go('usage');

@@ -1,4 +1,4 @@
-# SearchMesh API contract (phase 3)
+# SearchMesh API contract (phase 4)
 
 This is the contract every piece of SearchMesh builds against. The frontend,
 the Worker, and the tests all use these shapes. Change it only by agreement,
@@ -170,6 +170,57 @@ layer). The server never parses file bytes: the 10 ms CPU limit rules it out.
   request with 429
   `{ "error": { "code": "budget_exceeded", "message": "Daily D1 write budget exhausted, try again after <reset>" } }`
   when the daily D1 write budget would be exceeded.
+
+## Website crawl (phase 4)
+
+A crawler fetches public pages from one site and indexes them the same way
+uploads are indexed: the page text is chunked (2,000 chars per chunk) and
+stored in D1, then embedded best effort into Vectorize. The crawl runs in
+the Worker, not in the visitor's browser.
+
+- `POST /api/workspaces/:id/crawl` body:
+  `{ "collection_id": "string", "seed_url": "https://example.com/docs/", "max_depth": 2, "max_pages": 100, "include_patterns": ["/docs/"], "exclude_patterns": [], "respect_robots": true, "re_crawl_cron": null }`
+  Only `collection_id` and `seed_url` are required. `max_depth` defaults to
+  2 and is clamped to 0-3 (0 means the starting page only). `max_pages`
+  defaults to 100 and is clamped to 1-1000. Patterns are matched as plain
+  substrings of the page path: a page is crawled only if it contains an
+  include pattern (when any are set) and contains no exclude pattern.
+  `re_crawl_cron` is either null (one crawl) or `"0 2 * * *"` (daily, around
+  2 AM UTC). Browser rendering (`use_browser_rendering`) is NOT wired in
+  phase 4: sending it returns 400.
+- Success: 202 `{ "crawl": { "id", "workspace_id", "collection_id", "seed_url", "status": "running", "max_depth", "max_pages", "respect_robots", "re_crawl_cron", "created_at" } }`.
+  The seed URL is queued and the queue consumer fetches it.
+- `GET /api/workspaces/:id/crawl` -> `{ "crawls": [...] }` newest first,
+  limit 50. Each crawl carries a `counts` object:
+  `{ "discovered", "fetched", "indexed", "skipped", "failed" }` counted
+  from the frontier table. `GET /api/workspaces/:id/crawl/:crawlId` ->
+  `{ "crawl": {...}, "counts": {...} }`.
+- `POST /api/workspaces/:id/crawl/:crawlId/pause` sets status `paused`;
+  the queue consumer skips pages for a paused crawl. `POST .../resume`
+  sets it back to `running` and re-queues pending pages.
+- How a page is processed (queue consumer, `processCrawlMessage`):
+  the page is fetched with a 10 second timeout and a 5 MB cap; a
+  non-HTML or failed fetch is marked `failed`; robots.txt (fetched once
+  per site, cached in D1) is checked when `respect_robots` is set, and a
+  disallowed page is marked `skipped`; the sitemap listed in robots.txt
+  is followed for extra seeds; the page text is extracted with
+  HTMLRewriter (a regex fallback covers plain node, i.e. tests); the
+  content hash (SHA-256 of the text) is compared with the stored hash and
+  an unchanged page is marked `skipped` without re-indexing; otherwise
+  the old chunks are replaced and the new ones indexed. Same-origin links
+  found on the page are enqueued up to `max_depth` and `max_pages`.
+  The crawl finishes (`done`) when no frontier row is `pending` or
+  `crawling`. A daily cron trigger (`0 2 * * *`) re-queues the seed of
+  every crawl whose `re_crawl_cron` is set.
+- Costs per page (estimates, shown live in the UI): about 3 chunks, so
+  about 3 neurons and 3 vectors; about 8 D1 rows (1 document + 2 rows per
+  chunk + 1 frontier row); 3 queue ops (send + poll + ack). A 100-page
+  crawl costs about 300 neurons, 800 D1 rows, and 300 queue ops.
+  Unchanged pages cost almost nothing on a re-crawl (hash compare only).
+- Isolation: the frontier table is keyed by
+  `(workspace_id, site_id, url)`, so a crawl in one workspace can never
+  enqueue, fetch, or count a page in another workspace, and re-crawling
+  the same site starts a fresh frontier under the new crawl id.
 
 ## Embeddings and Vectorize (phase 2)
 
