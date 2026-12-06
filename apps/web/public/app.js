@@ -1,6 +1,7 @@
-/* SearchMesh phase 2 web app. Vanilla JS, no framework.
+/* SearchMesh phase 5 web app. Vanilla JS, no framework.
  * Calls the API contract in docs/api-contract.md. All values shown come
- * from the API; where the API reports nothing yet, the UI shows a dash.
+ * from the API or from committed benchmark runs; where nothing is reported
+ * yet, the UI shows a dash.
  * No secrets, tokens, account IDs, or emails are written anywhere here.
  */
 (function () {
@@ -27,6 +28,7 @@
     selectedIndex: -1,
     lastQuery: '',
     compare: { query: '', columns: {}, followedChunkId: null },
+    benchmarks: {},
     wizard: { step: 1, type: null, files: [], pasteChunks: [] }
   };
 
@@ -220,6 +222,62 @@
       });
   }
 
+  /* ---------- benchmarks (phase 5: committed runs, fetched as JSON) ---------- */
+
+  var BENCH_STRATEGY_ORDER = ['keyword', 'semantic', 'hybrid', 'hybrid-rerank', 'adaptive'];
+  var BENCH_STRATEGY_LABELS = {
+    keyword: 'BM25',
+    semantic: 'Vector search',
+    hybrid: 'Hybrid RRF',
+    'hybrid-rerank': 'Hybrid + rerank',
+    adaptive: 'Adaptive hybrid + rerank'
+  };
+  function benchDataset() {
+    var sel = $('bench-dataset');
+    return sel ? sel.value : 'scifact';
+  }
+  // Loads /benchmarks/<dataset>.json, the committed output of
+  // `npm run benchmark` in apps/api. A missing file is not an error: it
+  // means no run exists for that dataset yet, and the table stays dashes.
+  function loadBenchmarks() {
+    var name = benchDataset();
+    if (state.benchmarks[name] !== undefined) { renderBenchmarks(); return; }
+    fetch('/benchmarks/' + encodeURIComponent(name) + '.json').then(function (res) {
+      if (!res.ok) throw new Error('no run yet');
+      return res.json();
+    }).then(function (body) {
+      state.benchmarks[name] = body;
+      renderBenchmarks();
+    }).catch(function () {
+      state.benchmarks[name] = null;
+      renderBenchmarks();
+    });
+  }
+  function renderBenchmarks() {
+    var name = benchDataset();
+    var run = state.benchmarks[name];
+    var intro = $('bench-intro');
+    var tbody = document.querySelector('#bench-table tbody');
+    if (!tbody) return;
+    if (!run) {
+      if (intro) intro.textContent = 'Measured numbers only. No run exists for this dataset yet, so every result is a dash until a run is measured.';
+      tbody.innerHTML = BENCH_STRATEGY_ORDER.map(function (key) {
+        return '<tr><td>' + BENCH_STRATEGY_LABELS[key] + '</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>';
+      }).join('');
+      return;
+    }
+    if (intro) {
+      var runDate = new Date(run.run_at);
+      var dateText = isNaN(runDate.getTime()) ? run.run_at : runDate.toLocaleDateString(undefined, { dateStyle: 'medium' });
+      intro.textContent = 'BEIR ' + (run.dataset === 'scifact' ? 'SciFact' : 'NFCorpus') + ': ' + fmt(run.documents) + ' documents, ' + fmt(run.chunks) + ' chunks, ' + fmt(run.queries) + ' test queries. Run ' + dateText + ', engine ' + run.engine_version + '. Quality measured offline with the same embedding and reranker models; latency is offline wall-clock, not live Worker latency. Full method: docs/benchmarks.md.';
+    }
+    tbody.innerHTML = BENCH_STRATEGY_ORDER.map(function (key) {
+      var s = run.strategies[key];
+      if (!s) return '<tr><td>' + BENCH_STRATEGY_LABELS[key] + '</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>';
+      return '<tr><td>' + esc(s.label) + '</td><td>' + Number(s.ndcg_at_10).toFixed(3) + '</td><td>' + Number(s.recall_at_10).toFixed(3) + '</td><td>' + Number(s.mrr).toFixed(3) + '</td><td>' + fmt(s.latency_ms.p95) + ' ms</td></tr>';
+    }).join('');
+  }
+
   /* ---------- theme ---------- */
 
   function applyTheme(theme) {
@@ -253,6 +311,7 @@
     document.title = 'SearchMesh - ' + name.charAt(0).toUpperCase() + name.slice(1);
     if (name === 'usage') renderMeters();
     if (name === 'jobs') renderJobs();
+    if (name === 'benchmarks') loadBenchmarks();
     if (name === 'collections') renderCollections();
     if (name === 'settings') renderSettings();
     if (name === 'signin') renderSignin();
@@ -1177,6 +1236,7 @@
     });
 
     $('jobs-refresh').addEventListener('click', function () { renderJobs(); });
+    $('bench-dataset').addEventListener('change', function () { loadBenchmarks(); });
     $('new-collection-btn').addEventListener('click', function () {
       if (!state.authenticated) { window.location.hash = '#/signin'; routeFromHash(); return; }
       var name = window.prompt ? window.prompt('Collection name:') : null;
@@ -1230,6 +1290,8 @@
     wizardSetStep: wizardSetStep,
     renderMeters: renderMeters,
     renderJobs: renderJobs,
+    renderBenchmarks: renderBenchmarks,
+    loadBenchmarks: loadBenchmarks,
     renderCrawls: renderCrawls,
     crawlSeedUrl: crawlSeedUrl,
     crawlBudgetEstimate: crawlBudgetEstimate,

@@ -34,6 +34,11 @@ export const RERANK_TOP_N = 20;
 export const BACKFILL_MAX_CHUNKS = 50;
 export const EMBED_BATCH_SIZE = 50;
 export const UPSERT_BATCH_SIZE = 100;
+// D1 allows at most 100 bound variables per statement (measured in
+// Miniflare: 100 bind params succeed, 101 fail with "too many SQL
+// variables"). Any IN (...) list plus its other params must stay under
+// that, so the embedded-marking UPDATE below runs in groups of 50.
+export const MARK_EMBEDDED_BATCH_SIZE = 50;
 
 // Neuron cost accounting.
 // Cloudflare Workers AI bills in neurons at per-model, per-token rates
@@ -211,13 +216,18 @@ export async function embedAndUpsertChunks(
   const neurons = estimateEmbedNeurons(chunks.map((c) => c.text));
   await recordUsage(env, workspaceId, "neurons", neurons);
   // Mark embedded only after the upsert succeeded, so a failed upsert is
-  // retried by the next backfill instead of silently lost.
-  const placeholders = chunks.map(() => "?").join(", ");
-  await env.DB.prepare(
-    `UPDATE chunks SET embedded = 1 WHERE workspace_id = ? AND id IN (${placeholders})`,
-  )
-    .bind(workspaceId, ...chunks.map((c) => c.id))
-    .run();
+  // retried by the next backfill instead of silently lost. Batched: D1
+  // allows at most 100 bound variables per statement, so one UPDATE for
+  // a large ingest would fail with "too many SQL variables".
+  for (let i = 0; i < chunks.length; i += MARK_EMBEDDED_BATCH_SIZE) {
+    const batch = chunks.slice(i, i + MARK_EMBEDDED_BATCH_SIZE);
+    const placeholders = batch.map(() => "?").join(", ");
+    await env.DB.prepare(
+      `UPDATE chunks SET embedded = 1 WHERE workspace_id = ? AND id IN (${placeholders})`,
+    )
+      .bind(workspaceId, ...batch.map((c) => c.id))
+      .run();
+  }
   return { embedded: chunks.length, neurons };
 }
 

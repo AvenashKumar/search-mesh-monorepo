@@ -281,14 +281,14 @@
   <!-- ============ BENCHMARKS (stub) ============ -->
   <section class="view" id="view-benchmarks" aria-label="Benchmarks" hidden>
     <h1>Benchmarks</h1>
-    <p class="muted">Measured numbers only. No runs exist yet, so every result is a dash until a run is measured. Benchmarks arrive in phase 5.</p>
+    <p class="muted" id="bench-intro">Measured numbers only. No runs exist yet, so every result is a dash until a run is measured. Benchmarks arrive in phase 5.</p>
     <div class="card">
       <h2>New run</h2>
       <div class="row wrap">
         <label class="field-label" for="bench-dataset">Dataset</label>
         <select id="bench-dataset">
           <option value="scifact">BEIR SciFact</option>
-          <option value="nq">BEIR NFCorpus</option>
+          <option value="nfcorpus">BEIR NFCorpus</option>
         </select>
         <label class="field-label" for="bench-strategy">Strategy</label>
         <select id="bench-strategy">
@@ -298,10 +298,10 @@
           <option>Hybrid + rerank</option>
           <option>Adaptive hybrid + rerank</option>
         </select>
-        <button class="btn primary" id="bench-run" type="button" disabled title="Arrives in phase 5">Run in this browser</button>
+        <button class="btn primary" id="bench-run" type="button" disabled title="Runs happen offline in the sandbox, not in this browser">Run in this browser</button>
       </div>
-      <p class="muted small">Estimated cost of one run: shown here once the runner exists. The browser issues the queries and computes the metrics; nothing is invented.</p>
-      <p class="mono small">CLI snippet: available with the phase 5 runner.</p>
+      <p class="muted small">A full run takes about 20 minutes and costs no live Vectorize budget: it runs the same embedding and reranker models locally against a local copy of the database. The browser button stays off on purpose, running thousands of queries from a browser would hammer the live API.</p>
+      <p class="mono small">CLI: npm run benchmark (in apps/api)</p>
     </div>
     <table class="table" id="bench-table">
       <thead><tr><th>Strategy</th><th>NDCG@10</th><th>Recall@10</th><th>MRR</th><th>p95 latency</th></tr></thead>
@@ -375,7 +375,7 @@
 </aside>
 
 <footer class="footer">
-  <p class="muted small">SearchMesh, phase 2: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, and Compare. Benchmarks arrive in phase 5. All figures shown come from the API; where the API reports nothing yet, the UI shows a dash.</p>
+  <p class="muted small">SearchMesh, phase 5: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, Compare, and measured BEIR benchmarks. All figures shown come from the API or committed benchmark runs; where nothing is reported yet, the UI shows a dash.</p>
 </footer>
 
 <script src="app.js"></script>

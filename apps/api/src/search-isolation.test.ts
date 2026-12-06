@@ -20,6 +20,7 @@ import {
   runSearch,
 } from "./lib/search";
 import { recordUsage } from "./lib/budget";
+import { embedAndUpsertChunks, type ChunkToEmbed } from "./lib/embeddings";
 import {
   contentHashForDocument,
   insertDocumentWithChunks,
@@ -355,6 +356,75 @@ describe("workspace isolation (local D1)", () => {
     expect(outcome.total).toBe(1);
     expect(outcome.results[0].title).toBe("Degraded notes");
   });
+
+  // D1 allows at most 100 bound variables per statement (measured in
+  // Miniflare: 100 succeed, 101 fail with "too many SQL variables").
+  // The embedded-marking UPDATE and the chunk-detail fetch both build
+  // IN (...) lists, so they must batch. These tests prove they work past
+  // 100 chunks, which the phase 5 benchmark needs (thousands of chunks).
+  async function seedManyWorkspace(
+    database: D1Database,
+    workspaceId: string,
+  ): Promise<string[]> {
+    await insertWorkspace(database, workspaceId, `Workspace ${workspaceId}`);
+    const chunks = Array.from({ length: 150 }, (_, i) => ({
+      text: `manyterm chunk number ${i} with some filler words to embed`,
+      ord: i,
+    }));
+    const doc = { title: "Many notes", source: "many.md", chunks };
+    const inserted = await insertDocumentWithChunks(
+      database,
+      workspaceId,
+      `${workspaceId}-col`,
+      doc,
+      await contentHashForDocument(doc),
+      null,
+    );
+    return inserted.chunks.map((c) => c.id);
+  }
+
+  it("embedAndUpsertChunks marks more than 100 chunks embedded", async () => {
+    const ids = await seedManyWorkspace(db, "ws-many");
+    expect(ids).toHaveLength(150);
+    const rows = await db
+      .prepare("SELECT id, document_id, collection_id, text FROM chunks WHERE workspace_id = ? ORDER BY rowid ASC")
+      .bind("ws-many")
+      .all<ChunkToEmbed>();
+    const chunks = rows.results ?? [];
+    const env = {
+      DB: db,
+      AI: stubAi(),
+      VECTORS: stubVectors([]),
+    } as unknown as Env;
+    const done = await embedAndUpsertChunks(env, "ws-many", chunks);
+    expect(done.embedded).toBe(150);
+    const row = await db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM chunks WHERE workspace_id = ? AND embedded = 1",
+      )
+      .bind("ws-many")
+      .first<{ n: number }>();
+    expect(row?.n).toBe(150);
+  }, 60_000);
+
+  it("hybrid search works when the fused list exceeds the D1 variable limit", async () => {
+    // 150 chunks all containing "manyterm": keyword returns its top 50
+    // and the stub Vectorize returns all 150, so the fused list is 150
+    // unique chunks and the detail fetch binds 152 variables. Before
+    // batching, D1 rejected anything over 100.
+    const ids = await seedManyWorkspace(db, "ws-many-hybrid");
+    expect(ids.length).toBe(150);
+    const matches = ids.map((id, i) => ({ id, score: 0.99 - i * 0.001 }));
+    const outcome = await runSearch(fakeEnvWithStubs(matches), "ws-many-hybrid", "manyterm", 10, 0, {
+      strategy: "hybrid",
+      rerank: false,
+      userId: null,
+    });
+    expect(outcome.mode).toBe("hybrid");
+    expect(outcome.degraded).toBe(false);
+    expect(outcome.total).toBe(150);
+    expect(outcome.results).toHaveLength(10);
+  }, 60_000);
 
   it("semantic search works over HTTP on the sample workspace with real ranks", async () => {
     const ids = await chunkIdsFor(db, "sample");

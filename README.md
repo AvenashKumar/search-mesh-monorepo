@@ -251,11 +251,102 @@ runs, returns a clear 400 error instead of silently pretending to work.
 
 It is live at version 0.4.0.
 
-### Phase 5: Benchmarks (planned)
+### Phase 5: Benchmarks (done, version 0.5.0)
 
-Standard search test sets (BEIR SciFact and NFCorpus) run against the
-engine, reporting NDCG@10, Recall@10, MRR, and p95 latency. Only measured
-numbers are shown, never made-up ones.
+How do you know a search engine is actually good? You test it against
+a standard test set and write down the scores. That is what a
+benchmark is: a fixed pile of documents, a fixed list of questions,
+and a fixed list of human judgments saying which documents answer
+each question. The engine searches, and its answers are scored
+against the judgments, so a better engine gets a better number and
+nobody has to take anyone's word for it.
+
+SearchMesh uses BEIR, the standard test sets for search engines. Two
+of them:
+
+- **SciFact**: 5,183 scientific abstracts, 300 test questions.
+- **NFCorpus**: 3,633 medical abstracts, 323 test questions.
+
+Three quality scores are reported, all looking only at the first 10
+results:
+
+- **NDCG@10**: how well the ranking matches the ideal ranking, with
+  higher positions worth more. 1.0 is perfect, 0 means nothing
+  relevant in the top 10. This is the headline score.
+- **Recall@10**: what fraction of the relevant documents show up in
+  the top 10 at all.
+- **MRR**: 1 divided by the position of the first relevant document,
+  averaged over questions. 1.0 means the first result was relevant
+  every time.
+
+Latency is reported too (p95 means 95% of queries were faster than
+that number).
+
+Why the quality run happens offline: Vectorize, the service that
+stores vectors, charges by queried dimensions, and the free plan
+allows 30 million a month. Running thousands of test questions
+against thousands of stored vectors would blow that budget. So the
+benchmark runs the engine locally with the same models (the same
+embedding model and the same reranker model, run on this machine
+instead of on Workers AI) and an exact nearest-neighbour search
+instead of Vectorize's approximate one. Same models, same vectors,
+same ranking. Live latency is measured separately with a small smoke
+test against the live site, where the cost is tiny.
+
+What the run found, measured 2026-12-05 (full numbers in
+`apps/api/benchmark/results/`, and on the Benchmarks page of the web
+app):
+
+| Dataset | Strategy | NDCG@10 | Recall@10 | MRR |
+| ------- | -------- | ------: | --------: | --: |
+| SciFact | BM25 (keyword) | 0.6879 | 0.8212 | 0.6506 |
+| SciFact | Vector search | 0.7072 | 0.8256 | 0.6755 |
+| SciFact | Hybrid RRF | 0.7273 | 0.8554 | 0.6931 |
+| SciFact | Hybrid + rerank | 0.7123 | 0.8696 | 0.6695 |
+| SciFact | Adaptive + rerank | 0.7123 | 0.8696 | 0.6695 |
+| NFCorpus | BM25 (keyword) | 0.3250 | 0.1555 | 0.5251 |
+| NFCorpus | Vector search | 0.3393 | 0.1645 | 0.5283 |
+| NFCorpus | Hybrid RRF | 0.3658 | 0.1741 | 0.5727 |
+| NFCorpus | Hybrid + rerank | 0.3314 | 0.1667 | 0.5234 |
+| NFCorpus | Adaptive + rerank | 0.3259 | 0.1597 | 0.5235 |
+
+Three things stand out. First, hybrid search wins on both sets:
+combining keyword and vector results beats either one alone, which
+is the whole point of building a hybrid engine. Second, reranking
+did not help on these two sets: it found a few more relevant
+documents on SciFact (Recall@10 went up) but pushed the best
+answers down slightly, so the headline score went down. That is a
+real measured result, not a bug, and it is why the benchmark
+exists: to find out what actually helps instead of assuming.
+Third, the adaptive router picked hybrid for every SciFact question
+(its scores are identical to hybrid + rerank) and mostly keyword
+search for NFCorpus (its scores land near BM25). The router's
+choices differ by corpus, and the numbers show it.
+
+Running it yourself: `npm run benchmark` in `apps/api`. It takes a
+few hours on a small machine (embedding a corpus and reranking
+hundreds of long passages is slow), and it is resumable: if it is
+interrupted, re-running it picks up from the saved partial results
+instead of starting over. Only measured numbers are ever written
+out; a degraded result (the keyword fallback wearing another
+strategy's name) aborts the run instead of being recorded.
+
+Two bugs the benchmark found and fixed along the way, both in the
+engine, not the test. First, D1 allows at most 100 bound variables
+per statement, and two places built longer lists than that, so a
+bulk embed failed after the embedding work was done and a hybrid
+search with 100 fused candidates failed its detail fetch. Both now
+batch in groups of 50, with regression tests. Second, a document-id
+mix-up in the runner scored every result as zero: the engine
+returns its own document ids and the BEIR judgments use BEIR ids,
+so results have to be mapped back before scoring. The runner now
+does that, and refuses to record a run whose recall is zero
+despite results being returned.
+
+The details, the method, and the live latency smoke test are in
+`docs/benchmarks.md`.
+
+It is live at version 0.5.0.
 
 ### Phase 6: MCP server (planned)
 

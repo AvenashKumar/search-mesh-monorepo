@@ -1,0 +1,125 @@
+{
+  "dataset": "nfcorpus",
+  "dataset_source": "BEIR nfcorpus, TU Darmstadt zip (public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/nfcorpus.zip), test split",
+  "documents": 3633,
+  "chunks": 4203,
+  "queries": 323,
+  "engine_version": "0.5.0",
+  "embedding_model": "Xenova/bge-small-en-v1.5 (Workers AI @cf/baai/bge-small-en-v1.5, 384-d, normalized)",
+  "reranker_model": "Xenova/bge-reranker-base (Workers AI @cf/baai/bge-reranker-base)",
+  "vector_index": "In-memory exact cosine nearest neighbour (offline stand-in for Vectorize approximate search; same embedding model, same vectors)",
+  "run_at": "2026-12-05T12:45:20.293Z",
+  "method": "Offline run of the engine's real runSearch() on a local in-process SQLite database (node:sqlite, D1-shaped shim) with the real migrations. Quality (NDCG@10, Recall@10, MRR) is measured on the BEIR test queries against the BEIR judgments; latency is wall-clock around runSearch() in this sandbox, not live Worker latency.",
+  "strategies": {
+    "keyword": {
+      "key": "keyword",
+      "label": "BM25",
+      "strategy": "keyword",
+      "rerank": false,
+      "queries": 323,
+      "ndcg_at_10": 0.325,
+      "recall_at_10": 0.1555,
+      "mrr": 0.5251,
+      "latency_ms": {
+        "mean": 13,
+        "p50": 9,
+        "p95": 32,
+        "max": 40
+      },
+      "engine_latency_ms": {
+        "mean": 13,
+        "p50": 8,
+        "p95": 32,
+        "max": 40
+      }
+    },
+    "semantic": {
+      "key": "semantic",
+      "label": "Vector search",
+      "strategy": "semantic",
+      "rerank": false,
+      "queries": 323,
+      "ndcg_at_10": 0.3393,
+      "recall_at_10": 0.1645,
+      "mrr": 0.5283,
+      "latency_ms": {
+        "mean": 74,
+        "p50": 87,
+        "p95": 101,
+        "max": 207
+      },
+      "engine_latency_ms": {
+        "mean": 74,
+        "p50": 87,
+        "p95": 101,
+        "max": 207
+      }
+    },
+    "hybrid": {
+      "key": "hybrid",
+      "label": "Hybrid RRF",
+      "strategy": "hybrid",
+      "rerank": false,
+      "queries": 323,
+      "ndcg_at_10": 0.3658,
+      "recall_at_10": 0.1741,
+      "mrr": 0.5727,
+      "latency_ms": {
+        "mean": 112,
+        "p50": 101,
+        "p95": 193,
+        "max": 418
+      },
+      "engine_latency_ms": {
+        "mean": 112,
+        "p50": 101,
+        "p95": 193,
+        "max": 418
+      }
+    },
+    "hybrid-rerank": {
+      "key": "hybrid-rerank",
+      "label": "Hybrid + rerank",
+      "strategy": "hybrid",
+      "rerank": true,
+      "queries": 323,
+      "ndcg_at_10": 0.3314,
+      "recall_at_10": 0.1667,
+      "mrr": 0.5234,
+      "latency_ms": {
+        "mean": 9108,
+        "p50": 9190,
+        "p95": 10295,
+        "max": 12673
+      },
+      "engine_latency_ms": {
+        "mean": 9108,
+        "p50": 9190,
+        "p95": 10295,
+        "max": 12673
+      }
+    },
+    "adaptive": {
+      "key": "adaptive",
+      "label": "Adaptive hybrid + rerank",
+      "strategy": "adaptive",
+      "rerank": true,
+      "queries": 323,
+      "ndcg_at_10": 0.3259,
+      "recall_at_10": 0.1597,
+      "mrr": 0.5235,
+      "latency_ms": {
+        "mean": 3784,
+        "p50": 13,
+        "p95": 10196,
+        "max": 11105
+      },
+      "engine_latency_ms": {
+        "mean": 3784,
+        "p50": 12,
+        "p95": 10196,
+        "max": 11105
+      }
+    }
+  }
+}
