@@ -51,3 +51,13 @@ next-env.d.ts
 .turbo
 .swc
 /.idea/
+
+# SearchMesh phase 5 benchmark model cache (about 316MB of quantized local models)
+apps/api/benchmark/model-cache/
+# SearchMesh phase 5 benchmark datasets (BEIR zips, downloaded on demand)
+apps/api/benchmark/data/
+# SearchMesh phase 5 benchmark resume checkpoints (per-strategy partials).
+# The combined results files (apps/api/benchmark/results/<dataset>.json)
+# are the committed record; the partials are only needed to resume an
+# interrupted run on the same machine, so they stay local.
+apps/api/benchmark/results/*.partial.json

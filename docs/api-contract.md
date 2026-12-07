@@ -1,4 +1,4 @@
-# SearchMesh API contract (phase 4)
+# SearchMesh API contract (phase 5)
 
 This is the contract every piece of SearchMesh builds against. The frontend,
 the Worker, and the tests all use these shapes. Change it only by agreement,
@@ -381,13 +381,36 @@ actual usage after.
   `reset_at` is always the next 00:00 UTC; the UI renders it in the viewer's
   timezone.
 
+## Benchmarks (phase 5)
+
+- Benchmarks are measured offline, never estimated. The runner is
+  `apps/api/benchmark/run.bench.test.ts`, run with `npm run benchmark`
+  in `apps/api`. It runs the real `runSearch()` against the BEIR test
+  sets (SciFact and NFCorpus) on a local Miniflare D1 with the real
+  migrations, with the AI and Vectorize bindings shimmed to the same
+  models running locally. Full method, results, and the Vectorize
+  budget reason for running offline are in `docs/benchmarks.md`.
+- Results are committed as JSON: `apps/api/benchmark/results/<dataset>.json`
+  (the record) and a served copy at
+  `apps/web/public/benchmarks/<dataset>.json`, fetched by the Benchmarks
+  page at `GET /benchmarks/<dataset>.json`. The page shows dashes when
+  no run exists for a dataset.
+- A run refuses to record degraded results: any search that comes back
+  with `"degraded": true` aborts that strategy, so a fallback can never
+  masquerade as a hybrid or semantic number.
+- Live latency is measured separately with a small smoke test
+  (`apps/api/benchmark/live-smoke.mjs`, 20 queries x 5 strategies
+  against the public sample workspace), because the offline latency is
+  sandbox wall-clock, not live Worker latency.
+
 ## Static app
 
 - `GET /` serves the search-first home. `GET /health` returns
-  `{ "ok": true, "version": "0.3.0" }`.
+  `{ "ok": true, "version": "0.5.0" }`.
 - The app is one page with views switched client-side: search, add source
-  (upload wizard), jobs, collections, budgets, benchmarks (phase 5 stub that
-  says measured numbers only, none yet), compare (live in phase 2: BM25,
+  (upload wizard), jobs, collections, budgets, benchmarks (live in phase 5:
+  renders the committed runs from `/benchmarks/<dataset>.json`, dashes
+  when no run exists), compare (live in phase 2: BM25,
   Vector, Hybrid, and Hybrid + rerank side by side for one query).
 - Light and dark mode with a visible toggle, persisted in localStorage.
 - Works at 390px width: no horizontal page scroll, search box full width.
@@ -420,8 +443,8 @@ actual usage after.
   search response sets `"degraded": true` and `"reason"` (for example
   "Semantic search paused until 7:00 PM ET, showing keyword results only"),
   and the UI shows it as a banner.
-- The sample workspace id is `sample`. First run offers a 1,000-document
-  BEIR SciFact slice as the sample corpus. It is searchable without sign-in
+- The sample workspace id is `sample`. It holds 8 short documents about
+  search itself (not a BEIR slice). It is searchable without sign-in
   and is never logged.
 - File upload labels the browser step "Parsed on your device". The wizard
   shows what the upload adds to the free budget (vector storage, neurons,

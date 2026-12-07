@@ -1,0 +1,94 @@
+{
+  "run_at": "2026-12-05T05:18:52.025Z",
+  "workspace": "sample",
+  "base": "https://search.avenash-kumar.com",
+  "queries": 20,
+  "note": "Live latency smoke test on the public sample workspace (8 docs). Latency is wall-clock from this sandbox plus the API-reported latency_ms. Not comparable to the offline BEIR latency: tiny corpus, live Worker, network included.",
+  "strategies": {
+    "keyword": {
+      "queries": 20,
+      "degraded": 0,
+      "mean_total_results": 5.05,
+      "wall_latency_ms": {
+        "mean": 621,
+        "p50": 573,
+        "p95": 678,
+        "max": 1703
+      },
+      "engine_latency_ms": {
+        "mean": 233,
+        "p50": 233,
+        "p95": 243,
+        "max": 244
+      }
+    },
+    "semantic": {
+      "queries": 20,
+      "degraded": 0,
+      "mean_total_results": 13,
+      "wall_latency_ms": {
+        "mean": 907,
+        "p50": 809,
+        "p95": 958,
+        "max": 2495
+      },
+      "engine_latency_ms": {
+        "mean": 597,
+        "p50": 504,
+        "p95": 573,
+        "max": 2222
+      }
+    },
+    "hybrid": {
+      "queries": 20,
+      "degraded": 0,
+      "mean_total_results": 13,
+      "wall_latency_ms": {
+        "mean": 1032,
+        "p50": 997,
+        "p95": 1210,
+        "max": 1213
+      },
+      "engine_latency_ms": {
+        "mean": 710,
+        "p50": 676,
+        "p95": 858,
+        "max": 877
+      }
+    },
+    "hybrid-rerank": {
+      "queries": 20,
+      "degraded": 0,
+      "mean_total_results": 13,
+      "wall_latency_ms": {
+        "mean": 1105,
+        "p50": 1097,
+        "p95": 1166,
+        "max": 1173
+      },
+      "engine_latency_ms": {
+        "mean": 782,
+        "p50": 769,
+        "p95": 836,
+        "max": 838
+      }
+    },
+    "adaptive": {
+      "queries": 20,
+      "degraded": 0,
+      "mean_total_results": 9.2,
+      "wall_latency_ms": {
+        "mean": 875,
+        "p50": 1061,
+        "p95": 1107,
+        "max": 1217
+      },
+      "engine_latency_ms": {
+        "mean": 565,
+        "p50": 755,
+        "p95": 787,
+        "max": 951
+      }
+    }
+  }
+}

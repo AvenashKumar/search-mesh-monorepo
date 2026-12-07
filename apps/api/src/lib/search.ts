@@ -112,6 +112,11 @@ export const RRF_K = 60;
 // How many candidates each side contributes to the fusion. The fused list
 // is at most twice this, and the page is sliced from it.
 export const FUSION_TOP_K = 50;
+// D1 allows at most 100 bound variables per statement (measured in
+// Miniflare: 100 succeed, 101 fail with "too many SQL variables"). The
+// chunk-detail fetch binds the workspace and principal plus one variable
+// per chunk id, so it fetches in groups of 50 to stay safely under that.
+const CHUNK_DETAILS_BATCH_SIZE = 50;
 
 /**
  * Build an FTS5 MATCH query from free text. Terms are Unicode letters and
@@ -281,11 +286,17 @@ async function fetchChunkDetails(
   const details = new Map<string, ChunkDetail>();
   const unique = [...new Set(chunkIds)];
   if (unique.length === 0) return { details, aclMs: 0 };
-  const placeholders = unique.map(() => "?").join(", ");
-  const result = await env.DB.prepare(`${CHUNK_DETAILS_SQL}(${placeholders})`)
-    .bind(workspaceId, aclPrincipal, ...unique)
-    .all<ChunkDetail>();
-  for (const row of result.results ?? []) details.set(row.chunk_id, row);
+  // Batched: one IN (...) for the whole fused list would exceed D1's
+  // 100-variable limit (the fused list can be 100 ids plus the workspace
+  // and principal), so fetch in groups and merge.
+  for (let i = 0; i < unique.length; i += CHUNK_DETAILS_BATCH_SIZE) {
+    const batch = unique.slice(i, i + CHUNK_DETAILS_BATCH_SIZE);
+    const placeholders = batch.map(() => "?").join(", ");
+    const result = await env.DB.prepare(`${CHUNK_DETAILS_SQL}(${placeholders})`)
+      .bind(workspaceId, aclPrincipal, ...batch)
+      .all<ChunkDetail>();
+    for (const row of result.results ?? []) details.set(row.chunk_id, row);
+  }
   return { details, aclMs: Date.now() - started };
 }
 
