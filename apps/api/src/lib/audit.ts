@@ -17,9 +17,14 @@
 //                          the pseudo-workspace "auth", since a sign-in
 //                          belongs to the account, not to one workspace)
 //   search                 a signed-in search (phase 1 behaviour, kept)
-// Deliberately NOT logged: every successful read. Logging each search
+//   api_token.create       an MCP API token was created (phase 6)
+//   api_token.revoke       an MCP API token was revoked (phase 6)
+//   mcp.tool_call          one MCP tool call, success or error (phase 6)
+// Deliberately NOT logged: every successful web read. Logging each search
 // result or document fetch would burn the D1 write budget on ordinary
-// traffic; the denied attempts are the security signal.
+// traffic; the denied attempts are the security signal. MCP tool calls
+// are logged because an assistant acting with a token is traffic the
+// workspace owner needs to be able to review.
 //
 // Budget guard: every audit write first checks the d1_writes budget
 // (one row) and skips the write when the day's budget is exhausted, so

@@ -344,15 +344,44 @@
     </div>
   </section>
 
-  <!-- ============ SETTINGS (stub) ============ -->
+  <!-- ============ SETTINGS ============ -->
   <section class="view" id="view-settings" aria-label="Settings" hidden>
     <h1>Settings</h1>
-    <p class="muted">Workspace settings arrive in later phases. What the API already knows is shown below.</p>
+    <p class="muted">Workspace details and MCP access tokens for AI assistants.</p>
     <div class="card"><h2>Workspace</h2><p class="mono" id="settings-workspace">Workspace: sample (public sample corpus)</p><p class="muted" id="settings-auth">Not signed in.</p></div>
     <div class="card"><h2>Members and groups</h2><p class="muted">Coming in a later phase. Members, groups, and per-document access rules are part of phase 3.</p></div>
-    <div class="card"><h2>API keys</h2><p class="muted">Coming in a later phase. Keys are created here once the ingest API requires them for non-browser clients.</p></div>
-    <div class="card"><h2>Audit log</h2><p class="muted">Coming in a later phase. Searches by signed-in workspaces are logged by the API; sample searches are never logged.</p></div>
-    <div class="card"><h2>MCP</h2><p class="muted">MCP connect snippets (Claude Desktop config) arrive in phase 6.</p></div>
+    <div class="card"><h2>Audit log</h2><p class="muted">Searches by signed-in workspaces are logged by the API; sample searches are never logged. MCP tool calls and token creation and revocation are logged too.</p></div>
+    <div class="card" id="mcp-token-card">
+      <h2>MCP access tokens</h2>
+      <p class="muted">Create a personal read-only token for an AI assistant. It can search and read only this workspace, and only documents you may read. The token is shown once, stored hashed, and can be revoked here at any time.</p>
+      <p class="muted" id="mcp-token-status">Sign in to create an MCP token.</p>
+      <form id="mcp-token-form">
+        <label class="field-label" for="mcp-token-name">Token name</label>
+        <input type="text" id="mcp-token-name" maxlength="80" placeholder="Claude Desktop" autocomplete="off">
+        <label class="field-label" for="mcp-token-expiry">Expires</label>
+        <select id="mcp-token-expiry">
+          <option value="30">30 days</option>
+          <option value="90" selected>90 days</option>
+          <option value="365">365 days</option>
+          <option value="never">Never</option>
+        </select>
+        <p class="row"><button class="btn primary" id="mcp-token-create" type="submit">Create token</button></p>
+      </form>
+      <div id="mcp-token-created" hidden>
+        <label class="field-label" for="mcp-token-value">Copy this token now. It will not be shown again.</label>
+        <div class="row">
+          <input type="text" id="mcp-token-value" readonly autocomplete="off" spellcheck="false">
+          <button class="btn" id="mcp-token-copy" type="button">Copy token</button>
+        </div>
+      </div>
+      <ul class="list token-list" id="mcp-token-list"></ul>
+    </div>
+    <div class="card" id="mcp-connect-card">
+      <h2>Connect an MCP client</h2>
+      <p class="muted">Use this Claude Desktop style config with the mcp-remote bridge. Replace the placeholder with a token you just created. Other MCP clients can POST JSON-RPC to the same endpoint with an Authorization Bearer header.</p>
+      <pre class="code-block" id="mcp-connect-snippet"></pre>
+      <p class="row"><button class="btn" id="mcp-snippet-copy" type="button">Copy config</button></p>
+    </div>
   </section>
 
 </main>
@@ -375,7 +404,7 @@
 </aside>
 
 <footer class="footer">
-  <p class="muted small">SearchMesh, phase 5: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, Compare, and measured BEIR benchmarks. All figures shown come from the API or committed benchmark runs; where nothing is reported yet, the UI shows a dash.</p>
+  <p class="muted small">SearchMesh, phase 6: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, Compare, measured BEIR benchmarks, and read-only MCP tools for AI assistants. All figures shown come from the API or committed benchmark runs; where nothing is reported yet, the UI shows a dash.</p>
 </footer>
 
 <script src="app.js"></script>

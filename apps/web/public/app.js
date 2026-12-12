@@ -1,4 +1,4 @@
-/* SearchMesh phase 5 web app. Vanilla JS, no framework.
+/* SearchMesh phase 6 web app. Vanilla JS, no framework.
  * Calls the API contract in docs/api-contract.md. All values shown come
  * from the API or from committed benchmark runs; where nothing is reported
  * yet, the UI shows a dash.
@@ -29,6 +29,11 @@
     lastQuery: '',
     compare: { query: '', columns: {}, followedChunkId: null },
     benchmarks: {},
+    mcpTokens: [],
+    mcpTokensWorkspace: null,
+    mcpTokensLoading: false,
+    mcpCreatedToken: null,
+    mcpCreatedTokenId: null,
     wizard: { step: 1, type: null, files: [], pasteChunks: [] }
   };
 
@@ -1048,6 +1053,170 @@
     $('settings-auth').textContent = state.authenticated && state.user
       ? 'Signed in as ' + (state.user.name || state.user.email || state.user.id) + ' via ' + (state.user.provider || 'OAuth') + '.'
       : 'Not signed in.';
+    renderMcpSettings();
+  }
+
+  function formatDateTime(ms) {
+    if (!ms) return 'never';
+    var d = new Date(ms);
+    if (isNaN(d.getTime())) return 'unknown';
+    return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  }
+  function mcpEndpoint() {
+    return window.location.origin + '/mcp';
+  }
+  function mcpSnippet(token) {
+    return JSON.stringify({
+      mcpServers: {
+        searchmesh: {
+          command: 'npx',
+          args: [
+            '-y',
+            'mcp-remote',
+            mcpEndpoint(),
+            '--header',
+            'Authorization: Bearer ' + (token || 'YOUR_API_TOKEN')
+          ]
+        }
+      }
+    }, null, 2);
+  }
+  function mcpTokensPath() {
+    return '/workspaces/' + encodeURIComponent(state.workspaceId) + '/tokens';
+  }
+  function canManageMcpTokens() {
+    return state.authenticated && state.workspaceId !== SAMPLE_WORKSPACE;
+  }
+  function renderMcpSettings() {
+    var status = $('mcp-token-status');
+    var createBtn = $('mcp-token-create');
+    var list = $('mcp-token-list');
+    var created = $('mcp-token-created');
+    var snippet = $('mcp-connect-snippet');
+    if (!status || !createBtn || !list || !created || !snippet) return;
+
+    snippet.textContent = mcpSnippet(state.mcpCreatedToken);
+    created.hidden = !state.mcpCreatedToken;
+    if (state.mcpCreatedToken) $('mcp-token-value').value = state.mcpCreatedToken;
+
+    if (!state.authenticated) {
+      status.textContent = 'Sign in with Google to create an MCP token for your workspace.';
+      createBtn.disabled = true;
+      list.innerHTML = '';
+      return;
+    }
+    if (state.workspaceId === SAMPLE_WORKSPACE) {
+      status.textContent = 'The sample workspace is public and read-only, so it has no MCP tokens. Sign in to use your own workspace.';
+      createBtn.disabled = true;
+      list.innerHTML = '';
+      return;
+    }
+
+    createBtn.disabled = state.mcpTokensLoading;
+    if (state.mcpTokensWorkspace !== state.workspaceId && !state.mcpTokensLoading) {
+      loadMcpTokens();
+    }
+    if (state.mcpTokensLoading) {
+      status.textContent = 'Loading your MCP tokens...';
+    } else if (!state.mcpTokens.length) {
+      status.textContent = 'No MCP tokens yet for this workspace.';
+    } else {
+      status.textContent = 'Your MCP tokens for this workspace. Revoked and expired tokens stop working immediately.';
+    }
+
+    list.innerHTML = state.mcpTokens.map(function (token) {
+      var stateText = token.revoked_at
+        ? 'Revoked ' + formatDateTime(token.revoked_at)
+        : token.expires_at && token.expires_at <= Date.now()
+          ? 'Expired ' + formatDateTime(token.expires_at)
+          : 'Active';
+      var expiryText = token.expires_at
+        ? 'Expires ' + formatDateTime(token.expires_at)
+        : 'No expiry';
+      var lastUsedText = token.last_used_at
+        ? 'Last used ' + formatDateTime(token.last_used_at)
+        : 'Never used';
+      return '<li><div><strong>' + esc(token.name) + '</strong> ' +
+        '<span class="mono">' + esc(token.token_hint) + '</span>' +
+        '<div class="token-meta">' + esc(stateText) + ' · ' + esc(expiryText) +
+        ' · ' + esc(lastUsedText) + ' · Read-only</div></div>' +
+        (token.revoked_at
+          ? ''
+          : '<button class="btn" type="button" data-revoke-token="' + esc(token.id) + '">Revoke</button>') +
+        '</li>';
+    }).join('');
+  }
+  function loadMcpTokens() {
+    if (!canManageMcpTokens() || state.mcpTokensLoading) return Promise.resolve();
+    state.mcpTokensLoading = true;
+    renderMcpSettings();
+    return apiGet(mcpTokensPath()).then(function (body) {
+      state.mcpTokens = body.tokens || [];
+      state.mcpTokensWorkspace = state.workspaceId;
+    }).catch(function (err) {
+      state.mcpTokens = [];
+      state.mcpTokensWorkspace = state.workspaceId;
+      showBanner('Could not load MCP tokens: ' + err.message, true);
+    }).then(function () {
+      state.mcpTokensLoading = false;
+      renderMcpSettings();
+    });
+  }
+  function createMcpToken(ev) {
+    ev.preventDefault();
+    if (!canManageMcpTokens()) return;
+    var name = $('mcp-token-name').value.trim() || 'MCP token';
+    var expiry = $('mcp-token-expiry').value;
+    var body = {
+      name: name,
+      expires_in_days: expiry === 'never' ? null : Number(expiry)
+    };
+    $('mcp-token-create').disabled = true;
+    apiFetch(mcpTokensPath(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (result) {
+      // Plaintext lives only in memory and in the one-time display field.
+      // It is never written to localStorage.
+      state.mcpCreatedToken = result.token;
+      state.mcpCreatedTokenId = result.api_token && result.api_token.id;
+      state.mcpTokensWorkspace = null;
+      $('mcp-token-name').value = '';
+      showBanner('MCP token created. Copy it now, it will not be shown again.', false);
+      return loadMcpTokens();
+    }).catch(function (err) {
+      showBanner('Could not create MCP token: ' + err.message, true);
+    }).then(function () {
+      renderMcpSettings();
+    });
+  }
+  function revokeMcpToken(tokenId) {
+    if (!canManageMcpTokens() || !tokenId) return;
+    if (window.confirm && !window.confirm('Revoke this MCP token? Clients using it will stop working immediately.')) return;
+    apiFetch(mcpTokensPath() + '/' + encodeURIComponent(tokenId), {
+      method: 'DELETE'
+    }).then(function () {
+      if (state.mcpCreatedTokenId === tokenId) {
+        state.mcpCreatedToken = null;
+        state.mcpCreatedTokenId = null;
+      }
+      state.mcpTokensWorkspace = null;
+      showBanner('MCP token revoked.', false);
+      return loadMcpTokens();
+    }).catch(function (err) {
+      showBanner('Could not revoke MCP token: ' + err.message, true);
+    });
+  }
+  function copyText(text, message) {
+    function done() { showBanner(message, false); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        showBanner('Copy failed. Select the text and copy it manually.', true);
+      });
+      return;
+    }
+    showBanner('Copy is not available here. Select the text and copy it manually.', true);
   }
   function renderSignin() {
     var status = $('signin-status');
@@ -1252,8 +1421,23 @@
     // "Sign in with GitHub" button and wire it here with startOAuth('github'),
     // with the /api/auth/github and /api/auth/github/callback routes.
     $('signout-btn').addEventListener('click', function () {
+      state.mcpTokens = [];
+      state.mcpTokensWorkspace = null;
+      state.mcpCreatedToken = null;
+      state.mcpCreatedTokenId = null;
       apiFetch('/auth/signout', { method: 'POST' }).then(function () { return loadAuth(); })
         .catch(function () { return loadAuth(); });
+    });
+    $('mcp-token-form').addEventListener('submit', createMcpToken);
+    $('mcp-token-list').addEventListener('click', function (ev) {
+      var btn = ev.target.closest ? ev.target.closest('[data-revoke-token]') : null;
+      if (btn) revokeMcpToken(btn.getAttribute('data-revoke-token'));
+    });
+    $('mcp-token-copy').addEventListener('click', function () {
+      if (state.mcpCreatedToken) copyText(state.mcpCreatedToken, 'MCP token copied.');
+    });
+    $('mcp-snippet-copy').addEventListener('click', function () {
+      copyText(mcpSnippet(state.mcpCreatedToken), 'MCP config copied.');
     });
   }
 
@@ -1293,6 +1477,9 @@
     renderBenchmarks: renderBenchmarks,
     loadBenchmarks: loadBenchmarks,
     renderCrawls: renderCrawls,
+    renderMcpSettings: renderMcpSettings,
+    loadMcpTokens: loadMcpTokens,
+    mcpSnippet: mcpSnippet,
     crawlSeedUrl: crawlSeedUrl,
     crawlBudgetEstimate: crawlBudgetEstimate,
     MAX_CHUNK_CHARS: MAX_CHUNK_CHARS,

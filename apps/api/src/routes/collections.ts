@@ -9,12 +9,9 @@ import { getSessionUser } from "../lib/auth";
 import { requireWorkspaceRead, requireWorkspaceWrite } from "../lib/access";
 import { newId, nowMs, type CollectionRow } from "../lib/db";
 import { logAudit } from "../lib/audit";
+import { listCollections, publicCollection } from "../lib/collections";
 
 const collections = new Hono<{ Bindings: Env }>();
-
-function publicCollection(row: CollectionRow): CollectionRow {
-  return { id: row.id, workspace_id: row.workspace_id, name: row.name, created_at: row.created_at };
-}
 
 collections.post("/api/workspaces/:id/collections", async (c) => {
   const workspaceId = c.req.param("id");
@@ -47,12 +44,7 @@ collections.get("/api/workspaces/:id/collections", async (c) => {
   const workspaceId = c.req.param("id");
   const user = await getSessionUser(c.env, c.req.header("cookie") ?? null);
   await requireWorkspaceRead(c.env, workspaceId, user);
-  const result = await c.env.DB.prepare(
-    "SELECT id, workspace_id, name, created_at FROM collections WHERE workspace_id = ? ORDER BY created_at ASC",
-  )
-    .bind(workspaceId)
-    .all<CollectionRow>();
-  return c.json({ collections: (result.results ?? []).map(publicCollection) });
+  return c.json({ collections: await listCollections(c.env, workspaceId) });
 });
 
 export default collections;

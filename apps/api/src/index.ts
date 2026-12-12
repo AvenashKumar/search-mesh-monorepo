@@ -25,6 +25,8 @@ import budgetsRoutes from "./routes/budgets";
 import documentsRoutes from "./routes/documents";
 import auditRoutes from "./routes/audit";
 import crawlRoutes from "./routes/crawl";
+import tokensRoutes from "./routes/tokens";
+import mcpRoutes from "./routes/mcp";
 
 export { BudgetCounter } from "./do/BudgetCounter";
 export { McpSession } from "./do/McpSession";
@@ -87,6 +89,8 @@ app.route("/", budgetsRoutes);
 app.route("/", documentsRoutes);
 app.route("/", auditRoutes);
 app.route("/", crawlRoutes);
+app.route("/", tokensRoutes);
+app.route("/", mcpRoutes);
 
 // Static app fallback: anything that is not /health or /api/* is served
 // from the assets binding. Unknown /api/* paths stay JSON 404s.

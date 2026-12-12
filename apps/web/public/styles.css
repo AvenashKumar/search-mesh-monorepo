@@ -271,6 +271,22 @@ textarea { resize: vertical; }
 .signin-card { max-width: 420px; }
 .footer { max-width: 1080px; margin: 0 auto; padding: 0 16px 32px; }
 
+/* MCP tokens and connect snippet */
+.code-block {
+  background: var(--code-bg); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px; overflow-x: auto; white-space: pre;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px; line-height: 1.45;
+}
+.token-list li {
+  display: flex; justify-content: space-between; gap: 12px; align-items: start;
+  flex-wrap: wrap;
+}
+.token-meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
+#mcp-token-created .row { align-items: stretch; }
+#mcp-token-value { flex: 1; min-width: 220px; font-family: "JetBrains Mono", ui-monospace, monospace; }
+#mcp-token-form .btn { margin-top: 12px; }
+
 /* Phone width */
 @media (max-width: 760px) {
   .search-layout, .wizard-layout { grid-template-columns: 1fr; }

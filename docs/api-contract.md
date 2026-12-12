@@ -1,4 +1,4 @@
-# SearchMesh API contract (phase 5)
+# SearchMesh API contract (phase 6)
 
 This is the contract every piece of SearchMesh builds against. The frontend,
 the Worker, and the tests all use these shapes. Change it only by agreement,
@@ -42,6 +42,10 @@ and update the other pieces in the same change.
 - `POST /api/auth/signout` clears the cookie.
 - Visitors may search the public sample workspace (`sample`) without an
   account. Saving, uploading, and creating workspaces need sign-in.
+- MCP clients do not use the session cookie. They use a personal
+  read-only API token scoped to one user and one workspace, sent as
+  `Authorization: Bearer YOUR_API_TOKEN`. Google SSO remains the web
+  sign-in. See the MCP section below.
 - OAuth client id and secret come from environment secrets, never from the
   repo: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`.
   `SESSION_SECRET` signs the session cookie and must be set as a GitHub
@@ -110,10 +114,14 @@ workspace), `read.denied` (a member asked for a document whose
 allow-list does not include them, or an id that does not exist; the two
 are logged the same way), `acl.change`, `acl.access_denied`,
 `auth.signin` (stored under the pseudo-workspace `"auth"`, since a
-sign-in belongs to the account, not to one workspace), and `search`
-(signed-in searches only; sample searches are not logged). Successful
-reads are deliberately not logged: logging each one would burn the D1
-write budget on ordinary traffic.
+sign-in belongs to the account, not to one workspace), `search`
+(signed-in searches only; sample searches are not logged),
+`api_token.create`, `api_token.revoke`, and `mcp.tool_call` (phase 6,
+one entry per MCP tool call, with the tool name and success or error in
+the detail). Successful web reads are deliberately not logged: logging
+each one would burn the D1 write budget on ordinary traffic. MCP tool
+calls are the exception, because an AI assistant acting with a token is
+exactly the traffic the workspace owner needs to be able to review.
 
 - `GET /api/workspaces/:id/audit?limit=50` (workspace owner only) ->
   `{ "audit": [ { "id", "workspace_id", "user_id", "action", "target_id", "detail", "created_at" } ] }`,
@@ -403,15 +411,82 @@ actual usage after.
   against the public sample workspace), because the offline latency is
   sandbox wall-clock, not live Worker latency.
 
+## MCP server and API tokens (phase 6)
+
+MCP is a read-only front door for AI assistants. It reuses the web API
+read paths, so workspace isolation, per-document ACL re-checks in D1,
+denied reads as not-found, budget guards with keyword fallback, and
+audit logging all carry over. There are no write tools.
+
+### API tokens
+
+- `POST /api/workspaces/:id/tokens` (signed-in workspace member) body
+  `{ "name": "string", "expires_in_days": 90 }` -> 201
+  `{ "token": "shown once", "api_token": { "id", "workspace_id", "name",
+  "token_hint", "scope": "mcp:read", "expires_at", "revoked_at",
+  "last_used_at", "created_at" }, "warning": "string" }`.
+  `expires_in_days` may be omitted (default 90), an integer from 1 to
+  365, or `null` for no expiry. The sample workspace cannot have tokens.
+- `GET /api/workspaces/:id/tokens` (signed-in workspace member) ->
+  `{ "tokens": [...] }` with only the caller's own tokens in that
+  workspace. Plaintext tokens and token hashes are never returned.
+- `DELETE /api/workspaces/:id/tokens/:tokenId` revokes one of the
+  caller's own tokens -> `{ "token": {...} }`. Another user's token, or
+  a token in another workspace, returns 404.
+- Storage: D1 table `api_tokens` (migration `0005_mcp_tokens.sql`) holds
+  the workspace id, user id, name, SHA-256 `token_hash`, last-four hint,
+  scope, expiry, revocation, last-used, and creation timestamps. The
+  plaintext token is never stored.
+- Authentication re-checks expiry, revocation, scope, the user record,
+  and workspace membership on every MCP call. Removing a user from the
+  workspace disables their tokens immediately. Every failure returns the
+  same generic 401, so a caller cannot tell which check failed.
+
+### MCP endpoint
+
+- `POST /mcp` is the canonical endpoint. `POST /api/mcp` is an alias.
+  Transport is stateless Streamable HTTP: one JSON-RPC 2.0 message or a
+  batch per POST, JSON responses, notifications answered with 202 and
+  no body. GET and DELETE return 405. Supported protocol versions:
+  `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+- Methods: `initialize`, `ping`, `tools/list`, and `tools/call`.
+  Unknown methods return JSON-RPC error `-32601`, malformed JSON
+  `-32700`, invalid requests `-32600`, and invalid tool-call params
+  `-32602`. Tool execution failures return a tool result with
+  `"isError": true` and a plain error message.
+- Tools, all read-only:
+  - `search_knowledge` `{ "query", "limit"?, "offset"?, "strategy"?,
+    "rerank"? }`. Strategy defaults to `hybrid`. Returns the same
+    search outcome shape as the web search API, including `degraded`
+    and `reason` when the neuron budget forces keyword-only fallback.
+  - `get_document` `{ "document_id", "max_chars"? }` -> document
+    metadata, joined chunk text, `truncated`, and `chunk_count`.
+  - `list_collections` `{}` -> the token workspace id and its
+    collections.
+  - `get_document_chunks` `{ "document_id", "limit"?, "offset"? }` ->
+    document metadata, one page of chunks, and `total_chunks`.
+- No tool accepts a workspace id. The token decides the workspace. If a
+  client sends a different `workspace_id` anyway, the call fails as
+  workspace not found and never widens the token scope.
+- A document in another workspace, a document whose allow-list excludes
+  the token owner, and a missing document all return the same tool
+  error: `Document not found`.
+- Every `tools/call` writes an `mcp.tool_call` audit entry through the
+  budget-checked audit path. Search also writes the normal signed-in
+  `search` audit entry, and denied document reads write `read.denied`.
+
 ## Static app
 
 - `GET /` serves the search-first home. `GET /health` returns
-  `{ "ok": true, "version": "0.5.0" }`.
+  `{ "ok": true, "version": "0.6.0" }`.
 - The app is one page with views switched client-side: search, add source
   (upload wizard), jobs, collections, budgets, benchmarks (live in phase 5:
   renders the committed runs from `/benchmarks/<dataset>.json`, dashes
   when no run exists), compare (live in phase 2: BM25,
   Vector, Hybrid, and Hybrid + rerank side by side for one query).
+  Settings includes the phase 6 MCP token card: create, list, and revoke
+  personal read-only tokens, plus a copyable MCP connect snippet. The
+  plaintext token is shown once and kept only in page memory.
 - Light and dark mode with a visible toggle, persisted in localStorage.
 - Works at 390px width: no horizontal page scroll, search box full width.
 
