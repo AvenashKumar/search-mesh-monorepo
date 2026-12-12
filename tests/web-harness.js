@@ -79,11 +79,30 @@ function searchBodyFor(strategy, rerank) {
   return searchBody;
 }
 let lastSearchUrl = '';
+let mcpTokens = [];
 function jsonResponse(status, body) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
 }
-function mockFetch(url) {
+function mockFetch(url, options) {
   const u = String(url);
+  const method = (options && options.method) || 'GET';
+  if (u.includes('/api/workspaces/ws-test/tokens')) {
+    if (method === 'POST') {
+      const record = {
+        id: 'token-1', workspace_id: 'ws-test', name: 'Claude Desktop',
+        token_hint: 'sm_mcp_...wxyz', scope: 'mcp:read',
+        expires_at: Date.now() + 90 * 24 * 60 * 60 * 1000,
+        revoked_at: null, last_used_at: null, created_at: Date.now()
+      };
+      mcpTokens = [record];
+      return jsonResponse(201, { token: 'sm_mcp_testtokenwxyz', api_token: record });
+    }
+    if (method === 'DELETE') {
+      mcpTokens = mcpTokens.map((t) => Object.assign({}, t, { revoked_at: Date.now() }));
+      return jsonResponse(200, { token: mcpTokens[0] });
+    }
+    return jsonResponse(200, { tokens: mcpTokens });
+  }
   if (u.includes('/api/auth/me')) return jsonResponse(200, { authenticated: false });
   if (u.includes('/api/workspaces/sample/budgets')) return jsonResponse(200, budgetsBody);
   if (u.includes('/api/workspaces/sample/collections')) return jsonResponse(200, { collections: [] });
@@ -379,7 +398,30 @@ async function main() {
   await sleep(50);
   check('sign-in shows not-configured honestly', text($('signin-status')).includes('not configured yet'), text($('signin-status')));
 
-  // 12. No horizontal page scroll at phone width is a CSS property check
+  // 12. MCP token card and connect snippet in Settings
+  go('settings');
+  check('MCP token card renders', !!$('mcp-token-card') && text($('mcp-token-card')).includes('MCP access tokens'));
+  check('MCP snippet uses a placeholder before token creation', text($('mcp-connect-snippet')).includes('YOUR_API_TOKEN') && text($('mcp-connect-snippet')).includes('/mcp'));
+  check('MCP token creation is disabled while signed out', $('mcp-token-create').disabled);
+  SM.state.authenticated = true;
+  SM.state.user = { id: 'u-test', name: 'Test User', provider: 'google' };
+  SM.state.workspaceId = 'ws-test';
+  SM.state.mcpTokensWorkspace = null;
+  SM.renderMcpSettings();
+  await sleep(30);
+  check('MCP token creation enables for a signed-in workspace', !$('mcp-token-create').disabled);
+  $('mcp-token-name').value = 'Claude Desktop';
+  $('mcp-token-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await sleep(50);
+  check('created MCP token is shown once in Settings', !$('mcp-token-created').hidden && $('mcp-token-value').value === 'sm_mcp_testtokenwxyz');
+  check('MCP snippet includes the newly created token', text($('mcp-connect-snippet')).includes('Authorization: Bearer sm_mcp_testtokenwxyz'));
+  check('MCP token list shows only the hint', text($('mcp-token-list')).includes('sm_mcp_...wxyz') && !text($('mcp-token-list')).includes('sm_mcp_testtokenwxyz'));
+  window.confirm = () => true;
+  click(doc.querySelector('[data-revoke-token="token-1"]'));
+  await sleep(50);
+  check('revoking an MCP token clears the one-time display', $('mcp-token-created').hidden && text($('mcp-token-list')).includes('Revoked'));
+
+  // 13. No horizontal page scroll at phone width is a CSS property check
   check('CSS sets overflow-x hidden on body', fs.readFileSync(path.join(ROOT, 'apps/web/public/styles.css'), 'utf8').includes('overflow-x: hidden'));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed.');

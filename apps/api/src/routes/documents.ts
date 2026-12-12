@@ -17,16 +17,14 @@ import { requireWorkspaceRead } from "../lib/access";
 import { logAudit } from "../lib/audit";
 import {
   getDocumentAclPrincipals,
-  getDocumentChunks,
   getDocumentInWorkspace,
-  getReadableDocument,
   isValidPrincipal,
   listReadableDocuments,
   publicDocument,
   requireDocumentAclOwner,
-  requireWorkspaceOwner,
   setDocumentAcl,
 } from "../lib/acl";
+import { readDocumentForCaller } from "../lib/documents";
 
 const documents = new Hono<{ Bindings: Env }>();
 
@@ -43,16 +41,16 @@ documents.get("/api/workspaces/:id/documents/:documentId", async (c) => {
   const documentId = c.req.param("documentId");
   const user = await getSessionUser(c.env, c.req.header("cookie") ?? null);
   await requireWorkspaceRead(c.env, workspaceId, user);
-  const doc = await getReadableDocument(c.env.DB, workspaceId, documentId, user?.id ?? null);
-  if (!doc) {
-    await logAudit(c.env, workspaceId, user?.id ?? null, "read.denied", documentId, null);
+  const readable = await readDocumentForCaller(
+    c.env,
+    workspaceId,
+    documentId,
+    user?.id ?? null,
+  );
+  if (!readable) {
     throw notFound("Document not found");
   }
-  const chunks = await getDocumentChunks(c.env.DB, workspaceId, documentId);
-  return c.json({
-    document: publicDocument(doc),
-    chunks: chunks.map((ch) => ({ id: ch.id, ord: ch.ord, text: ch.text })),
-  });
+  return c.json(readable);
 });
 
 documents.get("/api/workspaces/:id/documents/:documentId/acl", async (c) => {

@@ -154,6 +154,48 @@ fingerprint matches the stored one, the page is skipped. Crawling runs
 through a queue, a waiting line of small messages, so fetching pages
 never blocks a search.
 
+### 11. MCP: letting an AI assistant search for you
+
+MCP stands for Model Context Protocol. It is a shared language that lets
+an AI assistant ask another program for help. Think of it like a menu in
+a restaurant. SearchMesh publishes a short menu of things it can do, the
+assistant reads the menu, and when it needs information it orders one
+item from the menu. Each menu item is called a tool.
+
+SearchMesh offers four tools, and all four only read:
+
+- `search_knowledge`: search your workspace, using the same hybrid
+  ranking as the web page.
+- `get_document`: read one document by its id.
+- `list_collections`: list the collections in your workspace.
+- `get_document_chunks`: read the chunks of one document, a page at a
+  time.
+
+There is no tool to upload, change, or delete anything. An assistant
+using MCP can look, but it cannot touch.
+
+How does the assistant prove it is allowed to look? With an API token.
+A token is a long random password made for one job. You create it in
+Settings while signed in with Google. It belongs to you and to one
+workspace, it is shown to you once, and SearchMesh stores only a
+fingerprint of it, called a hash. A hash is a one-way scramble: the same
+token always makes the same fingerprint, but nobody can turn the
+fingerprint back into the token. So even if somebody read the database,
+they would not get a usable token. You can give the token an expiry date,
+and you can revoke it in Settings at any time. Revoking is like changing
+the lock: every copy of that token stops working at once.
+
+The important safety rule is that MCP is a new front door, not a side
+door. A token search runs through the exact same code as a web search.
+It filters on your workspace, it checks each document's allow-list inside
+the database query, and it obeys the same daily budgets. If the AI
+neurons run out, MCP search falls back to keyword-only and says why,
+just like the web page. If the assistant asks for a document you may not
+read, it gets the same "Document not found" answer as if the document
+did not exist, so it cannot even learn that a hidden document is there.
+Every tool call is written to the audit log, with the same budget guard
+as every other audit entry.
+
 ## What is built so far
 
 ### Phase 0: Spikes (measured, not guessed)
@@ -348,11 +390,63 @@ The details, the method, and the live latency smoke test are in
 
 It is live at version 0.5.0.
 
-### Phase 6: MCP server (planned)
+### Phase 6: MCP server (done, version 0.6.0)
 
-A Model Context Protocol server so AI assistants can call SearchMesh with
-four tools: search_knowledge, get_document, list_collections, and
-get_document_chunks.
+AI assistants can now search SearchMesh through MCP, explained in plain
+language in section 11 above. The endpoint is `POST /mcp` on the same
+Worker and domain as the web app. It speaks stateless Streamable HTTP:
+the client sends one JSON-RPC message and gets one JSON answer back.
+Stateless means the server does not need to remember a conversation
+between requests, which keeps it simple and cheap on the free plan.
+Clients can send `initialize`, `ping`, `tools/list`, and `tools/call`.
+The four read-only tools are `search_knowledge`, `get_document`,
+`list_collections`, and `get_document_chunks`.
+
+Sign-in for the web page is still Google. MCP clients use a personal
+read-only API token instead, created in Settings. A token is scoped to
+one user and one workspace, shown once, stored only as a SHA-256 hash in
+D1, and revocable in Settings. It can expire after 30, 90, or 365 days,
+or never, if you choose that. Removing the user from the workspace also
+disables their tokens right away, because membership is checked again on
+every MCP call.
+
+The permission rules did not get a second copy for MCP. Search calls the
+same `runSearch` code as the web API, document reads use the same
+ACL-checked reader, and collection lists use the same workspace-filtered
+query. That is deliberate: one read path means one place where isolation
+and allow-lists are enforced, so a fix or a test covers both doors.
+Automated tests prove a token for workspace A cannot search, list, or
+read workspace B, an allow-list denial looks like a missing document,
+revoked and expired tokens fail, tool calls land in the audit log, and
+hybrid search falls back to keyword-only when the neuron budget is
+exhausted.
+
+Settings shows a connect snippet for Claude Desktop style clients using
+the `mcp-remote` bridge. It looks like this, with a placeholder where
+your real token goes:
+
+```json
+{
+  "mcpServers": {
+    "searchmesh": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://search.avenash-kumar.com/mcp",
+        "--header",
+        "Authorization: Bearer YOUR_API_TOKEN"
+      ]
+    }
+  }
+}
+```
+
+Other MCP clients that support remote HTTP servers can use the same
+endpoint directly and send the token in an `Authorization: Bearer`
+header. Treat the token like a password: anyone holding it can read the
+documents you can read in that one workspace until it expires or you
+revoke it.
 
 ### Phase 7: Federation (planned)
 
@@ -368,7 +462,8 @@ timeout per node, and merges partial results when a node is slow or down.
   `workspace_id` tag on every vector) for semantic search.
 - Workers AI for embeddings, reranking, and small LLM answers.
 - R2 for storing original uploaded files. Queues for crawl and sync work.
-  Durable Objects with SQLite for MCP sessions and budget counters.
+  Durable Objects with SQLite for budget counters. The MCP endpoint is
+  stateless HTTP on the same Worker, so it needs no session storage.
 - Files are parsed and chunked in the browser. The 10 ms CPU limit rules
   out server-side parsing.
 

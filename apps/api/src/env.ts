@@ -20,7 +20,7 @@ export interface Env {
   // placeholder comment at the top of src/lib/auth.ts.
 }
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 // Production origin for the OAuth redirect URIs the user configures in the
 // Google and GitHub OAuth apps. Local wrangler dev uses the localhost
