@@ -1,12 +1,72 @@
 # SearchMesh
 
+[![Live demo](https://img.shields.io/badge/live%20demo-search.avenash--kumar.com-2450D6)](https://search.avenash-kumar.com)
+[![Version 0.6.0](https://img.shields.io/badge/version-0.6.0-2450D6)](https://github.com/AvenashKumar/search-mesh-monorepo#what-is-built-so-far)
+[![Cloudflare Workers free plan](https://img.shields.io/badge/Cloudflare%20Workers-free%20plan-F38020)](https://github.com/AvenashKumar/search-mesh-monorepo#free-plan-only)
+[![Deploy](https://github.com/AvenashKumar/search-mesh-monorepo/actions/workflows/deploy.yml/badge.svg)](https://github.com/AvenashKumar/search-mesh-monorepo/actions/workflows/deploy.yml)
+
 SearchMesh is an open-source search engine you can run yourself. You put
 your own documents in, and it finds the right ones when you ask a question
 or type keywords. It is privacy-first: your documents stay in your own
 workspace, and nobody else's search can ever see them. It is not a chatbot;
 it finds documents, it does not chat.
 
-Live at https://search.avenash-kumar.com
+### Try it now: [search.avenash-kumar.com](https://search.avenash-kumar.com)
+
+No account needed. The demo holds 8 short documents about search itself,
+and sample searches are never logged. Try "how does BM25 rank documents",
+then switch between Keyword, Semantic, Hybrid, and Adaptive to watch the
+same query rank four different ways. Eight documents prove the plumbing
+runs, not that hybrid search wins at scale. For that evidence, read the
+measured benchmarks below, which use thousands of documents.
+
+<!-- Screenshots go here once real captures are uploaded to docs/images/.
+     They are binary files, so they cannot ride along with a text-only push,
+     and a mockup would not be honest. Suggested three, with the markdown
+     ready to uncomment:
+     ![Searching the sample corpus](docs/images/search.png)
+     ![One query, four strategies side by side](docs/images/compare.png)
+     ![Measured BEIR benchmarks](docs/images/benchmarks.png) -->
+
+| If you want to | Go here |
+| -------------- | ------- |
+| Search something right away | [Live demo](https://search.avenash-kumar.com) |
+| See keyword and semantic disagree | [Compare view](https://search.avenash-kumar.com/#/compare), one query and four strategies side by side, all live against the API |
+| Check whether hybrid actually helps | [Benchmarks in the app](https://search.avenash-kumar.com/#/benchmarks) and the [full method in docs/benchmarks.md](docs/benchmarks.md) |
+| Let an AI assistant search your documents | [MCP, in plain language](#11-mcp-letting-an-ai-assistant-search-for-you), then the [connect snippet](#phase-6-mcp-server-done-version-060) |
+| Run your own copy | [Run locally](#run-locally) |
+| Read the contract every piece builds against | [docs/api-contract.md](docs/api-contract.md) |
+
+The headline result, measured 2026-12-05 on the standard BEIR test sets:
+hybrid search scored NDCG@10 0.7273 on SciFact and 0.3658 on NFCorpus,
+beating keyword-only and vector-only search on both. Reranking did not
+help on either set, and this README says so plainly instead of hiding it.
+What NDCG means, and why the quality run happens offline, is explained in
+[Phase 5](#phase-5-benchmarks-done-version-050).
+
+### When not to use this
+
+Honesty saves everyone time, so here is where SearchMesh loses today.
+
+- **You need a large corpus or heavy traffic.** Everything here is sized
+  for Cloudflare's Workers Free plan, with daily budgets and designed
+  fallbacks. Past those budgets, semantic search drops to keyword-only
+  until the next day. A hosted engine or a paid plan will not do that.
+- **You want typo tolerance, faceting, or instant-as-you-type search.**
+  None of those are built. Engines built for product search do them well.
+- **You want a client library in your language, or support you can call.**
+  There is an HTTP API and an MCP endpoint, and that is all.
+- **You want a one-click deploy today.** There is not one yet. Running
+  your own copy means editing the Wrangler config for your own domain
+  and resources, and creating Google OAuth credentials if you want
+  sign-in. [Run locally](#run-locally) covers local development, and it
+  warns you where local development cannot exercise the real vector path.
+- **You need a license before you can use it.** See [License](#license)
+  at the bottom. That decision is still open, and it matters.
+
+Use it when you want search you own and can read end to end: permissions
+checked inside the database query, an AI assistant that can look but
+cannot touch, and no bill per query.
 
 ## How search works here
 
@@ -523,3 +583,13 @@ The Worker reads these from environment variables and GitHub Secrets:
 No secrets, tokens, account IDs, emails, or credentials of any kind are
 committed to this repo. Placeholders in examples use obviously fake values
 such as `YOUR_API_TOKEN`.
+
+## License
+
+No license file yet, and that is a real gap rather than a formality. This
+README calls SearchMesh open source, but without a license nobody has
+clear permission to reuse the code, and careful teams and most directories
+will skip it. Choosing between options like MIT and Apache-2.0 is the
+author's decision, so this section flags it instead of guessing. Until a
+license lands, please open an issue before reusing code from this repo.
+Reading it, running the demo, and filing issues need no permission at all.

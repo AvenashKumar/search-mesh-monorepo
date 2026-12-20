@@ -4,6 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SearchMesh - Search</title>
+<meta name="description" content="Open-source hybrid search with permissions, a crawler, and MCP tools for AI assistants. Search the demo without an account; it runs on Cloudflare's free plan.">
+<link rel="canonical" href="https://search.avenash-kumar.com/">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F7F9">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F1113">
+<!-- Social preview cards. The image is the existing 512x512 logo PNG,
+     because X and LinkedIn do not render SVG previews. A designed
+     1200x630 card is ready as /og.svg; once og.png is uploaded, point
+     og:image and twitter:image at it, set the width and height to
+     1200 and 630, and change twitter:card to summary_large_image. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SearchMesh">
+<meta property="og:title" content="SearchMesh: hybrid search you can run yourself">
+<meta property="og:description" content="Open-source hybrid search with permissions, a crawler, and MCP tools for AI assistants. Search the demo without an account; it runs on Cloudflare's free plan.">
+<meta property="og:url" content="https://search.avenash-kumar.com/">
+<meta property="og:image" content="https://search.avenash-kumar.com/apple-touch-icon.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="The SearchMesh logo: a white magnifying glass with a mesh of connected nodes inside it, on brand blue.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="SearchMesh: hybrid search you can run yourself">
+<meta name="twitter:description" content="Open-source hybrid search with permissions, a crawler, and MCP tools for AI assistants. Search the demo without an account; it runs on Cloudflare's free plan.">
+<meta name="twitter:image" content="https://search.avenash-kumar.com/apple-touch-icon.png">
+<meta name="twitter:image:alt" content="The SearchMesh logo: a white magnifying glass with a mesh of connected nodes inside it, on brand blue.">
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -25,6 +49,7 @@
     <a href="#/settings" data-nav="settings" class="nav-link">Settings</a>
   </nav>
   <div class="topbar-right">
+    <a class="icon-btn github-link" href="https://github.com/AvenashKumar/search-mesh-monorepo" target="_blank" rel="noopener noreferrer" aria-label="SearchMesh source code on GitHub (opens in a new tab)"><svg class="github-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.06-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
     <span class="pill budget-pill" id="budget-pill" title="AI neurons used today / daily limit">Neurons: loading</span>
     <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch light / dark theme">Dark</button>
     <button class="avatar" id="avatar-btn" type="button" aria-label="Account">?</button>
@@ -39,6 +64,7 @@
   <section class="view" id="view-search" aria-label="Search">
     <div class="search-layout">
       <div class="search-main">
+        <p class="pitch">Open-source hybrid search with per-document permissions and read-only MCP tools for AI assistants, running on Cloudflare's Workers Free plan. <a href="https://github.com/AvenashKumar/search-mesh-monorepo" target="_blank" rel="noopener noreferrer">Read the code on GitHub</a>.</p>
         <form id="search-form" role="search">
           <label class="query-label" for="q">Search your knowledge</label>
           <div class="query-row">
@@ -404,6 +430,13 @@
 </aside>
 
 <footer class="footer">
+  <nav class="footer-links" aria-label="Project links">
+    <a href="https://github.com/AvenashKumar/search-mesh-monorepo" target="_blank" rel="noopener noreferrer"><svg class="github-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.06-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>Source on GitHub</span></a>
+    <a href="#/benchmarks">Measured benchmarks</a>
+    <a href="https://github.com/AvenashKumar/search-mesh-monorepo/blob/main/docs/benchmarks.md" target="_blank" rel="noopener noreferrer">Benchmark method</a>
+    <a href="https://github.com/AvenashKumar/search-mesh-monorepo#phase-6-mcp-server-done-version-060" target="_blank" rel="noopener noreferrer">MCP for AI assistants</a>
+    <a href="https://github.com/AvenashKumar/search-mesh-monorepo#run-locally" target="_blank" rel="noopener noreferrer">Run it yourself</a>
+  </nav>
   <p class="muted small">SearchMesh, phase 6: keyword search (BM25), semantic search (Vectorize), hybrid RRF fusion, adaptive routing, reranking, Compare, measured BEIR benchmarks, and read-only MCP tools for AI assistants. All figures shown come from the API or committed benchmark runs; where nothing is reported yet, the UI shows a dash.</p>
 </footer>
 
