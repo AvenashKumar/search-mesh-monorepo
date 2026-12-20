@@ -26,6 +26,7 @@ import { LOCAL_DEV_ORIGIN, PRODUCTION_ORIGIN, type Env } from "../env";
 import { newId, nowMs, type UserRow } from "./db";
 
 export const SESSION_COOKIE = "sm_session";
+export const OAUTH_STATE_COOKIE = "sm_oauth_state";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -66,6 +67,14 @@ async function hmacSha256(secret: string, data: string): Promise<Uint8Array> {
   return new Uint8Array(sig);
 }
 
+/** Compare two signatures without leaking where they first differ. */
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 // ---------------------------------------------------------------------------
 // Session cookie (signed, HttpOnly)
 // ---------------------------------------------------------------------------
@@ -89,7 +98,7 @@ export async function verifySessionValue(
   if (parts.length !== 3 || parts[0] !== "v1") return null;
   const [, payload, sig] = parts;
   const expected = base64urlEncode(await hmacSha256(secret, `v1.${payload}`));
-  if (sig !== expected) return null;
+  if (!timingSafeEqual(sig, expected)) return null;
   try {
     const parsed = JSON.parse(
       new TextDecoder().decode(base64urlDecode(payload)),
@@ -188,7 +197,7 @@ export async function verifyState(
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
   const expected = base64urlEncode(await hmacSha256(secret, `state.${payload}`));
-  if (sig !== expected) return false;
+  if (!timingSafeEqual(sig, expected)) return false;
   try {
     const parsed = JSON.parse(
       new TextDecoder().decode(base64urlDecode(payload)),
@@ -199,6 +208,32 @@ export async function verifyState(
   } catch {
     return false;
   }
+}
+
+// The signed state alone only proves SearchMesh issued it, not that this
+// browser started the sign-in. Without that link, a sign-in link started
+// in one browser can be finished in another, which signs the second
+// person into the first person's account (login CSRF). The start route
+// therefore also sets the state in a short-lived HttpOnly cookie, and the
+// callback requires the two to match. SameSite=Lax is what lets the cookie
+// ride along on Google's top-level redirect back.
+export function oauthStateCookieHeader(state: string): string {
+  return `${OAUTH_STATE_COOKIE}=${state}; Path=/api/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=${STATE_TTL_MS / 1000}`;
+}
+
+export function clearOauthStateCookieHeader(): string {
+  return `${OAUTH_STATE_COOKIE}=; Path=/api/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+export function oauthStateCookieMatches(cookieHeader: string | null, state: string): boolean {
+  if (!cookieHeader) return false;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${OAUTH_STATE_COOKIE}=`)) {
+      return timingSafeEqual(trimmed.slice(OAUTH_STATE_COOKIE.length + 1), state);
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

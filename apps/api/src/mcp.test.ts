@@ -10,7 +10,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { app } from "./index";
 import type { Env } from "./env";
 import { createSessionValue } from "./lib/auth";
-import { recordUsage } from "./lib/budget";
+import { recordUsage, resetMemoryBudgetsForTests } from "./lib/budget";
 import {
   contentHashForDocument,
   insertDocumentWithChunks,
@@ -575,5 +575,6 @@ describe("MCP tools and isolation", () => {
       "Semantic search paused until",
     );
     expect(result.structuredContent.total).toBe(1);
+    resetMemoryBudgetsForTests();
   });
 });

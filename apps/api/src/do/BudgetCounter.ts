@@ -17,6 +17,13 @@ export class BudgetCounter {
   constructor(state: DurableObjectState, _env: Env) {
     this.sql = state.storage.sql;
     this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS rate_limits (
+        key TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0
+      )`,
+    );
+    this.sql.exec(
       `CREATE TABLE IF NOT EXISTS counters (
         workspace_id TEXT NOT NULL,
         day TEXT NOT NULL,
@@ -57,7 +64,27 @@ export class BudgetCounter {
         day?: string;
         name?: string;
         amount?: number;
+        key?: string;
+        windowStart?: number;
       };
+      if (body.action === "rate_limit") {
+        const key = String(body.key ?? "");
+        const windowStart = Math.floor(body.windowStart ?? 0);
+        if (!key || key.length > 200) {
+          return Response.json({ error: { code: "validation_error", message: "key is required" } }, { status: 400 });
+        }
+        this.sql.exec(
+          `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+           ON CONFLICT (key) DO UPDATE SET count = count + 1`,
+          key, windowStart,
+        );
+        // Windows are short, so old rows are dead weight. Pruning by the
+        // caller's own window keeps the table small without a Cron.
+        this.sql.exec("DELETE FROM rate_limits WHERE window_start < ?", windowStart - 86400);
+        const rows = this.sql.exec("SELECT count FROM rate_limits WHERE key = ?", key)
+          .toArray() as { count: number }[];
+        return Response.json({ count: rows[0]?.count ?? 1 });
+      }
       const workspaceId = body.workspaceId ?? "";
       const day = body.day ?? utcDay(new Date());
       if (!workspaceId) {

@@ -15,6 +15,7 @@
 import { VERSION, type Env } from "../env";
 import { ApiError } from "./errors";
 import { logAudit } from "./audit";
+import { enforceRateLimit } from "./budget";
 import { listCollections } from "./collections";
 import { readDocumentForCaller } from "./documents";
 import { runSearch, type Strategy } from "./search";
@@ -49,6 +50,10 @@ interface JsonRpcErrorBody {
 class ToolError extends Error {}
 
 const STRATEGIES: Strategy[] = ["keyword", "semantic", "hybrid", "adaptive"];
+// One HTTP request may carry a batch, and every message in it can run a
+// hybrid search plus an audit write, so the batch needs a ceiling of its
+// own. Real clients send one message at a time.
+export const MCP_MAX_BATCH = 20;
 
 export const MCP_TOOLS = [
   {
@@ -469,7 +474,19 @@ export async function handleMcpRequest(
     return jsonResponse(rpcError(null, -32700, "Parse error"), 400);
   }
 
+  try {
+    await enforceRateLimit(
+      env, `mcp:token:${auth.token.id}`, 120, 60,
+    );
+  } catch {
+    return jsonResponse(rpcError(null, -32000, "Too many requests, please slow down"), 429);
+  }
   if (Array.isArray(body)) {
+    if (body.length > MCP_MAX_BATCH) {
+      return jsonResponse(
+        rpcError(null, -32600, `A batch may hold at most ${MCP_MAX_BATCH} messages`), 400,
+      );
+    }
     if (body.length === 0) {
       return jsonResponse(rpcError(null, -32600, "Invalid Request"), 400);
     }

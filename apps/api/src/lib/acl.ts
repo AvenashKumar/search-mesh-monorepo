@@ -37,8 +37,14 @@ export function aclPrincipalFor(userId: string | null): string {
 
 /** A principal string is valid if it is "workspace" or "user:<id>". */
 export function isValidPrincipal(value: unknown): value is string {
+  // "user:anonymous" is the principal aclPrincipalFor hands a caller with
+  // no session, so it must never be grantable: the workspace check happens
+  // to block signed-out readers today, and an allow-list should not depend
+  // on another layer staying that way.
   return (
     typeof value === "string" &&
+    value !== "user:anonymous" &&
+    value !== "user:system" &&
     (value === WORKSPACE_PRINCIPAL || /^user:[A-Za-z0-9_-]{1,64}$/.test(value))
   );
 }

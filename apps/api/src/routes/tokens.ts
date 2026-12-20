@@ -8,7 +8,10 @@
 
 import { Hono } from "hono";
 import type { Env } from "../env";
-import { badRequest, notFound } from "../lib/errors";
+import { ApiError, badRequest, notFound } from "../lib/errors";
+import { enforceRateLimit } from "../lib/budget";
+
+export const MAX_ACTIVE_TOKENS = 20;
 import { getSessionUser } from "../lib/auth";
 import { requireAuth, requireWorkspaceWrite } from "../lib/access";
 import { logAudit } from "../lib/audit";
@@ -57,6 +60,13 @@ tokens.post("/api/workspaces/:id/tokens", async (c) => {
     throw badRequest("validation_error", "name must be at most 80 characters");
   }
   const expiresInDays = parseExpiryDays(body.expires_in_days);
+  await enforceRateLimit(c.env, `token-create:${user.id}`, 20, 86400);
+  const active = (await listApiTokens(c.env, workspaceId, user.id)).filter(
+    (t) => t.revoked_at === null && (t.expires_at === null || t.expires_at > Date.now()),
+  );
+  if (active.length >= MAX_ACTIVE_TOKENS) {
+    throw new ApiError(409, "token_limit", `Revoke a token first: at most ${MAX_ACTIVE_TOKENS} active tokens per workspace`);
+  }
   const created = await createApiToken(
     c.env,
     workspaceId,

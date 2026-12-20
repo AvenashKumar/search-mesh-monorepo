@@ -13,6 +13,15 @@
 
 import type { Env } from "../env";
 import { ApiError } from "./errors";
+import { sha256Hex } from "./db";
+
+// The Free plan limits below belong to the Cloudflare account, not to one
+// workspace, so per-workspace counters alone cannot protect them: every
+// new workspace would start with a fresh copy of the whole allowance.
+// Every recorded unit therefore also lands on this account-wide counter,
+// and every check has to fit both. The workspace counter stays because
+// the UI shows people their own usage.
+export const ACCOUNT_BUDGET_ID = "__account__";
 
 export type BudgetName = "d1_reads" | "d1_writes" | "worker_requests" | "neurons";
 
@@ -147,7 +156,15 @@ export async function getBudgetStatus(
   return found;
 }
 
-/** Record usage. Never throws; a failed counter write must not fail a request. */
+async function recordUsageFor(
+  env: Env, id: string, name: BudgetName, amount: number, day: string,
+): Promise<void> {
+  const res = await doFetch(env, id, day, { action: "increment", name, amount });
+  if (res === null) memoryAdd(id, day, name, amount);
+}
+
+/** Record usage, on the workspace and on the account-wide counter. Never
+ * throws; a failed counter write must not fail a request. */
 export async function recordUsage(
   env: Env,
   workspaceId: string,
@@ -157,14 +174,19 @@ export async function recordUsage(
 ): Promise<void> {
   if (amount <= 0) return;
   const day = utcDay(now);
-  const res = await doFetch(env, workspaceId, day, {
-    action: "increment",
-    name,
-    amount,
-  });
-  if (res === null) {
-    memoryAdd(workspaceId, day, name, amount);
+  await recordUsageFor(env, workspaceId, name, amount, day);
+  if (workspaceId !== ACCOUNT_BUDGET_ID) {
+    await recordUsageFor(env, ACCOUNT_BUDGET_ID, name, amount, day);
   }
+}
+
+/** Test helper for the in-memory fallback. The account counter means one
+ * test that exhausts a budget would otherwise leak into every later test
+ * in the file. It cannot touch the Durable Object counters production
+ * uses, because those live in the object, not in this map. */
+export function resetMemoryBudgetsForTests(): void {
+  memoryCounters.clear();
+  memoryRateLimits.clear();
 }
 
 /**
@@ -179,7 +201,10 @@ export async function checkBudget(
   now = new Date(),
 ): Promise<{ allowed: boolean; status: BudgetStatus }> {
   const status = await getBudgetStatus(env, workspaceId, name, now);
-  return { allowed: status.used + amount <= status.limit, status };
+  if (status.used + amount > status.limit) return { allowed: false, status };
+  if (workspaceId === ACCOUNT_BUDGET_ID) return { allowed: true, status };
+  const account = await getBudgetStatus(env, ACCOUNT_BUDGET_ID, name, now);
+  return { allowed: account.used + amount <= account.limit, status };
 }
 
 /** Throw a 429 budget_exceeded error when the budget does not fit. */
@@ -213,4 +238,66 @@ export function budgetHeaders(statuses: BudgetStatus[]): Record<string, string> 
     headers["X-SearchMesh-Reset-At"] = nextResetAt(new Date());
   }
   return headers;
+}
+
+// ---------------------------------------------------------------------------
+// Rate limits
+//
+// Daily budgets stop SearchMesh spending more than the Free plan allows,
+// but they do not stop one caller spending the whole day's allowance in a
+// few minutes, which is exactly what the public sample search invites: it
+// needs no account and a hybrid search runs Workers AI. These fixed-window
+// limits are the fairness layer under the budgets. One BudgetCounter
+// object holds every window, keyed by a hashed caller id, so no raw IP
+// address is ever stored. Without the binding (unit tests, local dev) an
+// in-memory map keeps the same math per isolate.
+// ---------------------------------------------------------------------------
+
+const memoryRateLimits = new Map<string, number>();
+
+/** A stable, non-reversible caller key for an IP address. */
+export async function clientRateKey(env: Env, request: Request): Promise<string> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const digest = await sha256Hex(`${env.SESSION_SECRET ?? "searchmesh"}:${ip}`);
+  return `ip:${digest.slice(0, 32)}`;
+}
+
+/**
+ * Count one call against `key` in the current window and throw a 429 when
+ * the window is full. Fails open if the counter object errors: a broken
+ * rate limiter should not take search down with it, and the daily budgets
+ * still bound the total.
+ */
+export async function enforceRateLimit(
+  env: Env,
+  key: string,
+  limit: number,
+  windowSeconds: number,
+  now = new Date(),
+): Promise<void> {
+  const windowStart = Math.floor(now.getTime() / (windowSeconds * 1000)) * windowSeconds;
+  const bucket = `${key}:${windowSeconds}:${windowStart}`;
+  let count: number | null = null;
+  const ns = env.BUDGET_COUNTER;
+  if (ns) {
+    try {
+      const stub = ns.get(ns.idFromName("rate-limits"));
+      const res = await stub.fetch(new Request("http://budget-counter/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "rate_limit", key: bucket, windowStart }),
+      }));
+      if (res.ok) count = ((await res.json()) as { count?: number }).count ?? null;
+    } catch {
+      count = null;
+    }
+  }
+  if (count === null) {
+    count = (memoryRateLimits.get(bucket) ?? 0) + 1;
+    memoryRateLimits.set(bucket, count);
+    if (memoryRateLimits.size > 5000) memoryRateLimits.clear();
+  }
+  if (count > limit) {
+    throw new ApiError(429, "rate_limited", "Too many requests, please slow down and try again shortly");
+  }
 }

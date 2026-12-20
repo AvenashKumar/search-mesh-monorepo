@@ -22,6 +22,12 @@ export const MAX_CHUNKS_PER_REQUEST = 200;
 export const MAX_CHUNK_CHARS = 2_000;
 export const MAX_TOTAL_BYTES = 1_048_576; // 1 MB of chunk text
 export const INLINE_CHUNK_LIMIT = 50;
+// Titles and sources are stored and returned on every read, so they get
+// caps of their own. Chunk text was already bounded; these were not, and
+// one request could carry far more text in titles than in chunks.
+export const MAX_TITLE_CHARS = 500;
+export const MAX_SOURCE_CHARS = 2_048;
+export const MAX_CHUNK_ORD = 100_000;
 
 export interface IngestChunkInput {
   text: string;
@@ -95,10 +101,13 @@ export function validateIngestRequest(body: unknown): ValidationResult {
         totalBytes,
       };
     }
-    if (typeof doc.source !== "string") {
+    if (typeof doc.title === "string" && doc.title.length > MAX_TITLE_CHARS) {
+      return { ok: false, error: { code: "validation_error", message: `Title exceeds ${MAX_TITLE_CHARS} characters` }, totalChunks, totalBytes };
+    }
+    if (typeof doc.source !== "string" || doc.source.length > MAX_SOURCE_CHARS) {
       return {
         ok: false,
-        error: { code: "validation_error", message: "Each document needs a source string" },
+        error: { code: "validation_error", message: `Each document needs a source string of at most ${MAX_SOURCE_CHARS} characters` },
         totalChunks,
         totalBytes,
       };
@@ -119,6 +128,9 @@ export function validateIngestRequest(body: unknown): ValidationResult {
           totalChunks,
           totalBytes,
         };
+      }
+      if (typeof chunk.ord !== "number" || !Number.isInteger(chunk.ord) || chunk.ord < 0 || chunk.ord > MAX_CHUNK_ORD) {
+        return { ok: false, error: { code: "validation_error", message: "Each chunk needs an integer ord of 0 or more" }, totalChunks, totalBytes };
       }
       if (chunk.text.length > MAX_CHUNK_CHARS) {
         return {

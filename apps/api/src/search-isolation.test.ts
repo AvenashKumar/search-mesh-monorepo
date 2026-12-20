@@ -19,7 +19,7 @@ import {
   keywordSearch,
   runSearch,
 } from "./lib/search";
-import { recordUsage } from "./lib/budget";
+import { recordUsage, resetMemoryBudgetsForTests } from "./lib/budget";
 import { embedAndUpsertChunks, type ChunkToEmbed } from "./lib/embeddings";
 import {
   contentHashForDocument,
@@ -355,6 +355,9 @@ describe("workspace isolation (local D1)", () => {
     expect(outcome.reason).toContain("keyword results only");
     expect(outcome.total).toBe(1);
     expect(outcome.results[0].title).toBe("Degraded notes");
+    // The account-wide counter saw those neurons too, so clear the
+    // in-memory counters before the hybrid tests below.
+    resetMemoryBudgetsForTests();
   });
 
   // D1 allows at most 100 bound variables per statement (measured in

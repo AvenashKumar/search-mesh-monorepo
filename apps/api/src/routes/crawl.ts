@@ -14,6 +14,7 @@ import { getSessionUser } from "../lib/auth";
 import { requireWorkspaceRead, requireWorkspaceWrite } from "../lib/access";
 import { getCollection } from "../lib/db";
 import { startCrawl, type CrawlSiteRow } from "../lib/crawl";
+import { enforceRateLimit } from "../lib/budget";
 
 const crawl = new Hono<{ Bindings: Env }>();
 
@@ -57,6 +58,9 @@ crawl.post("/api/workspaces/:id/crawl", async (c) => {
   if (!collection) {
     throw badRequest("validation_error", "collection_id does not exist in this workspace");
   }
+  // Each crawl can queue up to a thousand fetches, so starts are limited
+  // per person rather than only by the daily write budget.
+  if (user) await enforceRateLimit(c.env, `crawl-start:${user.id}`, 10, 3600);
   const site = await startCrawl(c.env, workspaceId, collectionId, body);
   return c.json({ crawl: publicCrawl(site) }, 202);
 });

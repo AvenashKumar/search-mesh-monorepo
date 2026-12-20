@@ -12,6 +12,7 @@ import { getSessionUser } from "../lib/auth";
 import { requireWorkspaceRead, SAMPLE_WORKSPACE_ID } from "../lib/access";
 import { ensureSampleWorkspace } from "../lib/seed";
 import { runSearch, type Strategy } from "../lib/search";
+import { clientRateKey, enforceRateLimit } from "../lib/budget";
 
 const search = new Hono<{ Bindings: Env }>();
 
@@ -34,7 +35,8 @@ search.get("/api/workspaces/:id/search", async (c) => {
   const limitRaw = Number(c.req.query("limit") ?? "10");
   const offsetRaw = Number(c.req.query("offset") ?? "0");
   const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, Math.floor(limitRaw))) : 10;
-  const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+  // A deep OFFSET makes D1 walk every skipped row, so paging stops here.
+  const offset = Number.isFinite(offsetRaw) ? Math.min(10_000, Math.max(0, Math.floor(offsetRaw))) : 0;
   const strategyRaw = c.req.query("strategy") ?? "keyword";
   if (!(STRATEGIES as string[]).includes(strategyRaw)) {
     throw badRequest(
@@ -53,6 +55,14 @@ search.get("/api/workspaces/:id/search", async (c) => {
       : rerankRaw === "false"
         ? false
         : strategy === "hybrid" || strategy === "adaptive";
+  // The sample corpus needs no account and a hybrid search runs Workers
+  // AI, so anonymous callers get a tighter window than signed-in ones.
+  // The compare view fires four searches at once, which both allow easily.
+  if (user) {
+    await enforceRateLimit(c.env, `search:user:${user.id}`, 120, 60);
+  } else {
+    await enforceRateLimit(c.env, `search:${await clientRateKey(c.env, c.req.raw)}`, 30, 60);
+  }
   const outcome = await runSearch(c.env, workspaceId, q, limit, offset, {
     strategy,
     rerank,

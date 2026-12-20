@@ -34,6 +34,13 @@ export const CRAWL_MAX_PAGE_BYTES = 5_242_880; // 5 MB
 export const CRAWL_MAX_CHUNK_CHARS = 2_000;
 export const CRAWL_QUEUE_REFILL_LIMIT = 100;
 export const CRAWL_USER_AGENT = "SearchMesh/1.0 (+https://search.avenash-kumar.com)";
+export const CRAWL_MAX_REDIRECTS = 5;
+// One page (or one sitemap) may only contribute so many new frontier rows.
+// Without a cap a single page with a huge link list could spend the whole
+// daily D1 write budget on rows the crawl will never fetch, because
+// max_pages only counts pages actually crawled.
+export const CRAWL_MAX_LINKS_PER_PAGE = 200;
+export const CRAWL_MAX_NESTED_SITEMAPS = 10;
 
 export interface CrawlSiteRow {
   id: string;
@@ -75,7 +82,109 @@ export interface CrawlQueueMessage {
   depth: number;
 }
 
-/** Normalize a URL for dedupe: lowercase host, drop the fragment, drop a trailing slash on the path. */
+// ---------------------------------------------------------------------------
+// Which addresses the crawler may fetch
+//
+// The crawler fetches addresses that signed-in users choose, from inside
+// the Worker, so it needs the usual server-side request forgery (SSRF)
+// guards. Only public http(s) addresses on the default port qualify:
+// no credentials in the URL (they would also end up stored and shown back
+// to workspace members), no localhost or intranet-style names, no private,
+// loopback, link-local, or reserved IP literals, and not SearchMesh
+// itself. The URL parser normalizes odd IPv4 spellings (hex, octal, one
+// big integer) to dotted form before this check runs, so those spellings
+// cannot slip past it.
+//
+// One limit is worth naming plainly: a Worker cannot resolve a hostname
+// itself and then pin the connection to the address it checked, so a
+// public name that resolves to a private address is left to the platform,
+// which does not route Worker fetches to private networks. This check
+// covers everything the Worker can see.
+// ---------------------------------------------------------------------------
+
+function ipv4IsPublic(parts: number[]): boolean {
+  const [a, b, c] = parts;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false; // carrier-grade NAT
+  if (a === 169 && b === 254) return false; // link-local, cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return false; // documentation
+  if (a === 203 && b === 0 && c === 113) return false; // documentation
+  if (a >= 224) return false; // multicast and reserved
+  return true;
+}
+
+function expandIpv6(address: string): number[] | null {
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const parse = (text: string): number[] | null => {
+    if (text === "") return [];
+    const groups: number[] = [];
+    for (const part of text.split(":")) {
+      if (part.includes(".")) {
+        const v4 = part.split(".").map(Number);
+        if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        groups.push(parseInt(part, 16));
+      }
+    }
+    return groups;
+  };
+  const head = parse(halves[0]);
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parse(halves[1]);
+  if (!tail || head.length + tail.length > 8) return null;
+  return [...head, ...new Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+
+function ipv6IsPublic(address: string): boolean {
+  const g = expandIpv6(address.toLowerCase());
+  if (!g) return false;
+  if (g.every((n) => n === 0)) return false; // unspecified
+  if (g.slice(0, 7).every((n) => n === 0) && g[7] === 1) return false; // loopback
+  // IPv4-mapped and IPv4-translated forms get the IPv4 rules.
+  if (g.slice(0, 5).every((n) => n === 0) && (g[5] === 0xffff || g[5] === 0)) {
+    return ipv4IsPublic([g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255]);
+  }
+  if ((g[0] & 0xfe00) === 0xfc00) return false; // unique local
+  if ((g[0] & 0xffc0) === 0xfe80) return false; // link-local
+  if ((g[0] & 0xff00) === 0xff00) return false; // multicast
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // documentation
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return false; // discard
+  return (g[0] & 0xe000) === 0x2000; // global unicast only
+}
+
+const BLOCKED_HOST_SUFFIXES = [
+  ".localhost", ".local", ".internal", ".intranet", ".home", ".corp", ".lan",
+];
+
+/** True when the crawler may fetch this URL at all. See the block above. */
+export function isPublicCrawlUrl(url: URL): boolean {
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  // Default port only. The parser drops a default port, so anything left
+  // here is a non-standard port, which a public website does not need.
+  if (url.port !== "") return false;
+  let host = url.hostname.toLowerCase();
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (host === "search.avenash-kumar.com") return false;
+  if (host.startsWith("[")) return ipv6IsPublic(host.slice(1, -1));
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split(".").map(Number);
+    return parts.every((n) => n <= 255) && ipv4IsPublic(parts);
+  }
+  if (host === "localhost" || !host.includes(".")) return false;
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+  return true;
+}
+
+/** Normalize a URL for dedupe: lowercase host, drop the fragment, drop a trailing slash on the path. Returns null for anything the crawler may not fetch, so seeds, page links, and sitemap entries all pass the same check. */
 export function normalizeUrl(raw: string): string | null {
   let url: URL;
   try {
@@ -83,7 +192,7 @@ export function normalizeUrl(raw: string): string | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!isPublicCrawlUrl(url)) return null;
   url.hash = "";
   url.hostname = url.hostname.toLowerCase();
   if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
@@ -379,27 +488,86 @@ export function chunkText(text: string, maxChars = CRAWL_MAX_CHUNK_CHARS): Inges
   return pieces.map((text, ord) => ({ text, ord }));
 }
 
-/** Fetch with a timeout and a size cap. Returns null on timeout or oversize. */
+/** True when a redirect stays on the same site: same host, or the www
+ * variant of it, with an http to https upgrade allowed. A redirect to a
+ * different site would take the crawl outside the site the user asked for,
+ * past that site's robots.txt, so it is not followed. */
+export function isSameSiteRedirect(from: URL, to: URL): boolean {
+  const bare = (h: string) => h.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  return bare(from.hostname) === bare(to.hostname);
+}
+
+async function readBodyWithCap(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Fetch with a timeout and a size cap. Returns null on timeout or oversize.
+ * Redirects are followed by hand, at most CRAWL_MAX_REDIRECTS of them, and
+ * every hop has to pass the same public-address check as the seed and stay
+ * on the same site, so a redirect cannot walk the crawler somewhere the
+ * seed check would have refused. The body is read as a stream and cut off
+ * at the cap, because a server can simply leave content-length out. */
 export async function fetchWithLimits(
   url: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs = CRAWL_FETCH_TIMEOUT_MS,
   maxBytes = CRAWL_MAX_PAGE_BYTES,
-): Promise<{ status: number; contentType: string; body: string } | null> {
+): Promise<{ status: number; contentType: string; body: string; url: string } | null> {
+  let current: URL;
+  try {
+    current = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!isPublicCrawlUrl(current)) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchFn(url, {
-      signal: controller.signal,
-      headers: { "user-agent": CRAWL_USER_AGENT },
-      redirect: "follow",
-    });
-    const contentType = res.headers.get("content-type") ?? "";
-    const contentLength = res.headers.get("content-length");
-    if (contentLength && Number(contentLength) > maxBytes) return null;
-    const body = await res.text();
-    if (new TextEncoder().encode(body).length > maxBytes) return null;
-    return { status: res.status, contentType, body };
+    for (let hop = 0; hop <= CRAWL_MAX_REDIRECTS; hop++) {
+      const res = await fetchFn(current.toString(), {
+        signal: controller.signal,
+        headers: { "user-agent": CRAWL_USER_AGENT },
+        redirect: "manual",
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location || hop === CRAWL_MAX_REDIRECTS) return null;
+        let next: URL;
+        try {
+          next = new URL(location, current);
+        } catch {
+          return null;
+        }
+        if (!isPublicCrawlUrl(next) || !isSameSiteRedirect(current, next)) return null;
+        current = next;
+        continue;
+      }
+      const contentType = res.headers.get("content-type") ?? "";
+      const contentLength = res.headers.get("content-length");
+      if (contentLength && Number(contentLength) > maxBytes) return null;
+      const body = await readBodyWithCap(res, maxBytes);
+      if (body === null) return null;
+      return { status: res.status, contentType, body, url: current.toString() };
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -474,7 +642,10 @@ export async function enqueueFrontierUrls(
   const statements: D1PreparedStatement[] = [];
   const toSend: { url: string; depth: number }[] = [];
   const seen = new Set<string>();
-  for (const { url, depth } of urls) {
+  // A crawl never needs more frontier rows than it may fetch, plus room
+  // for the ones robots.txt or a failed fetch will skip.
+  const frontierCap = Math.min(urls.length, site.max_pages * 2);
+  for (const { url, depth } of urls.slice(0, frontierCap)) {
     if (seen.has(url)) continue;
     seen.add(url);
     const existing = await db
@@ -492,6 +663,7 @@ export async function enqueueFrontierUrls(
     toSend.push({ url, depth });
   }
   if (statements.length > 0) {
+    await requireBudget(env, site.workspace_id, "d1_writes", statements.length);
     await runBatched(db, statements);
     await recordUsage(env, site.workspace_id, "d1_writes", statements.length);
   }
@@ -643,7 +815,7 @@ export async function processCrawlMessage(
           .slice(0, site.max_pages)
           .map((p) => ({ url: p, depth: 1 }));
         enqueued += await enqueueFrontierUrls(env, site, pages);
-        for (const nested of parsed.sitemaps.filter((s) => isSameOrigin(s, site.seed_url))) {
+        for (const nested of parsed.sitemaps.filter((s) => isSameOrigin(s, site.seed_url)).slice(0, CRAWL_MAX_NESTED_SITEMAPS)) {
           const nestedRes = await fetchWithLimits(nested, fetchFn);
           if (!nestedRes || nestedRes.status !== 200) continue;
           const nestedParsed = parseSitemapXml(nestedRes.body);
@@ -670,7 +842,7 @@ export async function processCrawlMessage(
       await updateSiteCounters(db, site, { skipped: 1 });
       return "not-html";
     }
-    const { text, title: pageTitle, links } = await extractTextAndLinks(fetched.body, url);
+    const { text, title: pageTitle, links } = await extractTextAndLinks(fetched.body, fetched.url);
     if (text.length === 0) {
       await setFrontierStatus(db, workspaceId, siteId, url, "skipped");
       await updateSiteCounters(db, site, { skipped: 1 });
@@ -717,6 +889,7 @@ export async function processCrawlMessage(
     // Follow same-origin links one level deeper, within the caps.
     if (depth < site.max_depth) {
       const fresh = links
+        .slice(0, CRAWL_MAX_LINKS_PER_PAGE)
         .filter((link) => link !== url)
         .map((link) => ({ url: link, depth: depth + 1 }));
       if (fresh.length > 0) {
@@ -771,7 +944,7 @@ export async function startCrawl(
   }
   const seedUrl = normalizeUrl(seedRaw);
   if (!seedUrl) {
-    throw new ApiError(400, "validation_error", "seed_url must be an http(s) URL");
+    throw new ApiError(400, "validation_error", "seed_url must be a public http(s) URL on the default port, without credentials");
   }
   const maxDepth =
     typeof input.max_depth === "number" ? Math.floor(input.max_depth) : CRAWL_DEFAULT_MAX_DEPTH;

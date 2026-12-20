@@ -11,6 +11,7 @@ import { requireWorkspaceWrite } from "../lib/access";
 import { getCollection } from "../lib/db";
 import { badRequest } from "../lib/errors";
 import { handleIngest } from "../lib/ingest";
+import { enforceRateLimit } from "../lib/budget";
 
 const ingest = new Hono<{ Bindings: Env }>();
 
@@ -48,6 +49,7 @@ ingest.post("/api/workspaces/:id/ingest", async (c) => {
   if (!collection) {
     throw badRequest("validation_error", "collection_id does not exist in this workspace");
   }
+  if (user) await enforceRateLimit(c.env, `ingest:${user.id}`, 300, 3600);
   const job = await handleIngest(
     c.env,
     workspaceId,

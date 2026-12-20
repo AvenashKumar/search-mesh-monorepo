@@ -23,7 +23,10 @@ import {
   exchangeGoogleCode,
   getSessionUser,
   googleConfigured,
+  clearOauthStateCookieHeader,
   googleRedirectUri,
+  oauthStateCookieHeader,
+  oauthStateCookieMatches,
   sessionCookieHeader,
   signState,
   upsertUser,
@@ -59,7 +62,9 @@ auth.get("/google", async (c) => {
   const redirectUri = googleRedirectUri(c.req.url);
   const state = await signState(c.env.SESSION_SECRET ?? "", "google");
   const url = buildGoogleAuthUrl(c.env.GOOGLE_CLIENT_ID ?? "", redirectUri, state);
-  return c.redirect(url);
+  const res = c.redirect(url);
+  res.headers.set("Set-Cookie", oauthStateCookieHeader(state));
+  return res;
 });
 
 auth.get("/google/callback", async (c) => {
@@ -76,7 +81,10 @@ auth.get("/google/callback", async (c) => {
   if (!code || !state) {
     return c.json(errorBody("auth_failed", "Missing code or state in OAuth callback"), 400);
   }
-  if (!(await verifyState(c.env.SESSION_SECRET ?? "", state, "google"))) {
+  if (
+    !(await verifyState(c.env.SESSION_SECRET ?? "", state, "google")) ||
+    !oauthStateCookieMatches(c.req.header("cookie") ?? null, state)
+  ) {
     return c.json(errorBody("auth_failed", "Invalid or expired OAuth state"), 400);
   }
   const redirectUri = googleRedirectUri(c.req.url);
@@ -86,7 +94,8 @@ auth.get("/google/callback", async (c) => {
     await logAudit(c.env, AUTH_AUDIT_WORKSPACE_ID, user.id, "auth.signin", user.id, "google");
     const cookie = await sessionCookieHeader(c.env.SESSION_SECRET ?? "", user.id);
     const res = c.redirect("/");
-    res.headers.set("Set-Cookie", cookie);
+    res.headers.append("Set-Cookie", cookie);
+    res.headers.append("Set-Cookie", clearOauthStateCookieHeader());
     return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : "OAuth exchange failed";

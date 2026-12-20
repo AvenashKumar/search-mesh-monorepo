@@ -37,12 +37,52 @@ export const app = new Hono<{ Bindings: Env }>();
 // counter. The headers are set after the route runs, from the workspace in
 // the path when there is one; routes without a workspace get the reset time
 // only. A budget lookup failure never breaks the response.
+// Security headers on everything, API and static app alike. The content
+// security policy matches what the app actually loads: its own script and
+// styles plus Google Fonts. Inline styles stay allowed because the app
+// sets bar widths in style attributes; inline scripts do not, and the app
+// has none.
+const SECURITY_HEADERS: Record<string, string> = {
+  "content-security-policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "same-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+};
+
 app.use("*", async (c, next) => {
+  // Cross-site request forgery, second layer. The session cookie is
+  // SameSite=Lax, so a browser already withholds it from cross-site
+  // writes; this refuses the write outright when a browser says it came
+  // from another origin. Clients that send no Origin (curl, MCP bridges)
+  // are not browsers and are unaffected. There is deliberately no CORS
+  // anywhere in this API, so no other site can read a response either.
+  const method = c.req.method;
+  const origin = c.req.header("origin");
+  if (origin && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    let same = false;
+    try {
+      same = new URL(origin).host === new URL(c.req.url).host;
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      return c.json({ error: { code: "origin_not_allowed", message: "Origin not allowed" } }, 403);
+    }
+  }
   await next();
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
   try {
     const url = new URL(c.req.url);
     const match = url.pathname.match(/^\/api\/workspaces\/([^/]+)/);
-    if (match) {
+    // Only for responses that got past the access check. A 401, 403, or
+    // 404 here means the caller may not read this workspace (or it does
+    // not exist), and the budget headers would still have told them how
+    // much of its daily allowance was left, while the counter write let
+    // anyone spend a workspace's request budget by naming it.
+    const refused = [401, 403, 404].includes(c.res.status);
+    if (match && !refused) {
       const workspaceId = decodeURIComponent(match[1]);
       void recordUsage(c.env, workspaceId, "worker_requests", 1).catch(() => undefined);
       const budgets = await getBudgets(c.env, workspaceId);
