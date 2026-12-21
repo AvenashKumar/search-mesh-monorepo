@@ -33,7 +33,7 @@
 // never breaks the request it logs.
 
 import type { Env } from "../env";
-import { checkBudget } from "./budget";
+import { checkBudget, recordUsage } from "./budget";
 import { insertAudit } from "./db";
 
 export interface AuditRow {
@@ -64,6 +64,10 @@ export async function logAudit(
     const { allowed } = await checkBudget(env, workspaceId, "d1_writes", 1);
     if (!allowed) return;
     await insertAudit(env.DB, workspaceId, userId, action, targetId, detail);
+    // Count the row. Checking without recording meant the check never
+    // tripped on audit traffic itself, and denied-read entries are
+    // exactly the kind of write a caller can generate on demand.
+    await recordUsage(env, workspaceId, "d1_writes", 1);
   } catch {
     // Audit is best effort by design.
   }

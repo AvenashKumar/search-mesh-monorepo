@@ -11,6 +11,13 @@ import { requireAuth, requireWorkspaceRead, SAMPLE_WORKSPACE_ID } from "../lib/a
 import { ensureSampleWorkspace } from "../lib/seed";
 import { listUserWorkspaces, newId, nowMs } from "../lib/db";
 import { logAudit } from "../lib/audit";
+import { enforceRateLimit } from "../lib/budget";
+import { ApiError } from "../lib/errors";
+
+// Generous, but not endless. The account-wide budget counter already stops
+// extra workspaces buying extra allowance; this stops one account filling
+// D1 with empty workspaces.
+export const MAX_WORKSPACES_PER_USER = 20;
 
 const workspaces = new Hono<{ Bindings: Env }>();
 
@@ -30,6 +37,13 @@ workspaces.post("/", async (c) => {
   }
   if (body.name.length > 200) {
     throw badRequest("validation_error", "name must be at most 200 characters");
+  }
+  await enforceRateLimit(c.env, `workspace-create:${user.id}`, 10, 86400);
+  const owned = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM workspaces WHERE owner_user_id = ?",
+  ).bind(user.id).first<{ n: number }>();
+  if ((owned?.n ?? 0) >= MAX_WORKSPACES_PER_USER) {
+    throw new ApiError(409, "workspace_limit", `One account may own at most ${MAX_WORKSPACES_PER_USER} workspaces`);
   }
   const now = nowMs();
   const ws = { id: newId(), name: body.name.trim(), owner_user_id: user.id, created_at: now };

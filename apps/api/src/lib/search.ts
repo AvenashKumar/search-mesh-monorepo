@@ -125,7 +125,9 @@ const CHUNK_DETAILS_BATCH_SIZE = 50;
  */
 export function buildFtsQuery(query: string): string | null {
   const terms = query.match(/[\p{L}\p{N}]+/gu) ?? [];
-  const unique = [...new Set(terms.map((t) => t.toLowerCase()))];
+  // Capped: 500 characters of one-letter words would otherwise become
+  // well over a hundred OR terms for D1 to evaluate on every search.
+  const unique = [...new Set(terms.map((t) => t.toLowerCase()))].slice(0, 20);
   if (unique.length === 0) return null;
   return unique.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
 }
