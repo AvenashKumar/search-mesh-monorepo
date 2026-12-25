@@ -424,6 +424,39 @@ async function main() {
   // 13. No horizontal page scroll at phone width is a CSS property check
   check('CSS sets overflow-x hidden on body', fs.readFileSync(path.join(ROOT, 'apps/web/public/styles.css'), 'utf8').includes('overflow-x: hidden'));
 
+  // 14. Front door: the code is findable, and a shared link previews well
+  const GH = 'https://github.com/AvenashKumar/search-mesh-monorepo';
+  const headerGh = doc.querySelector('header a[href="' + GH + '"]');
+  check('header links to the GitHub repo', !!headerGh && text(headerGh).includes('GitHub'));
+  check('header GitHub link is safe in a new tab', !!headerGh && headerGh.getAttribute('target') === '_blank' && (headerGh.getAttribute('rel') || '').includes('noopener'));
+  check('footer links to GitHub, benchmarks, and MCP',
+    !!doc.querySelector('footer a[href="' + GH + '"]') &&
+    !!doc.querySelector('footer a[href="#/benchmarks"]') &&
+    !!doc.querySelector('footer a[href*="#phase-6-mcp"]'));
+  const pitch = doc.querySelector('#view-search .pitch');
+  check('search view says what this is before the search box',
+    !!pitch && text(pitch).includes('Open-source') && text(pitch).includes('MCP') &&
+    text(pitch).includes('Free plan') && !!pitch.querySelector('a[href="' + GH + '"]'));
+  const meta = (sel) => { const el = doc.querySelector(sel); return el ? (el.getAttribute('content') || '') : ''; };
+  check('meta description exists and fits a search result',
+    meta('meta[name="description"]').length > 80 && meta('meta[name="description"]').length <= 170);
+  check('canonical URL is the live site',
+    (doc.querySelector('link[rel="canonical"]') || {}).href === 'https://search.avenash-kumar.com/');
+  check('Open Graph card is complete',
+    ['og:type', 'og:site_name', 'og:title', 'og:description', 'og:url', 'og:image', 'og:image:alt']
+      .every((k) => meta('meta[property="' + k + '"]').length > 0));
+  check('Open Graph image is an absolute PNG, because X and LinkedIn skip SVG',
+    /^https:\/\/search\.avenash-kumar\.com\/.+\.png$/.test(meta('meta[property="og:image"]')));
+  check('Twitter card matches the square preview image',
+    meta('meta[name="twitter:card"]') === 'summary' &&
+    meta('meta[name="twitter:image"]') === meta('meta[property="og:image"]'));
+  check('theme colour covers light and dark',
+    doc.querySelectorAll('meta[name="theme-color"]').length === 2);
+  check('designed social card is ready to rasterize',
+    fs.existsSync(path.join(ROOT, 'apps/web/public/og.svg')) &&
+    fs.readFileSync(path.join(ROOT, 'apps/web/public/og.svg'), 'utf8').includes('viewBox="0 0 1200 630"'));
+  check('no em dash in the page', !html.includes('\u2014'));
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed.');
   if (failures.length) console.log('Failures:\n- ' + failures.join('\n- '));
   process.exit(fail ? 1 : 0);
